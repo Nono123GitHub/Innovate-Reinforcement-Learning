@@ -1597,6 +1597,7 @@ def run_eval(
         hero_level=hero_level,
         opp_level=opp_level,
         controlled_robot_idx=0,
+        rl_auto_only=True,  # CRITICAL: Match training configuration!
     )
     # Wrap with terminal snapshot wrapper so final scores survive SB3 VecEnv auto-reset.
     # (No-op for baseline too; attribute access is forwarded by gymnasium.Wrapper.)
