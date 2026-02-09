@@ -1,0 +1,466 @@
+{
+  "baseline_fingerprint": {
+    "parts": {
+      "config": {
+        "physics": {
+          "DT": 0.1,
+          "MOVE_SPEED": 48.0,
+          "TURN_SPEED": 4.0
+        }
+      },
+      "robotzoo_3_7.py": {
+        "DecodeEnv_sha256": "be6476906f1cccff1e1e89a97ee07120ac462c1b5785869930454cf48c86950e",
+        "file_sha256": "43d06a44b6adb2a6bcf23a289c5a51d1b0e743bb78dce46634fc346e270163ec",
+        "path": "/home/m/Desktop/Dojo/src/engines/robotzoo_3_7.py"
+      },
+      "scripted_ai.py": {
+        "file_sha256": "c38d15b207f546154cbccd6ac2fc478e9d772f59e84ee3b66af8f12c777dedb8",
+        "path": "/home/m/Desktop/Dojo/src/scripted_ai.py"
+      }
+    },
+    "scope": "baseline",
+    "sha256": "788dfe49f68310cc554e9f5cd96244c7b5d5db4a552575a108b5b823fcbf35f7",
+    "version": 2
+  },
+  "baseline_scorecard": {
+    "auto_diag_locked_pct": 100.0,
+    "collisions_per_meter": 0.0,
+    "convert_ratio": 1.4476369290031712,
+    "episodes": 200,
+    "flatline_rate_pct": 9.5,
+    "fouls": 0.09,
+    "goals_pct_mean": 100.0,
+    "illegal_throws_mean": 0.0,
+    "leave": 0.855,
+    "loss_rate_pct": 69.0,
+    "margin_ci95": 5.503491401942615,
+    "margin_mean": -18.36,
+    "opp_mean": 135.145,
+    "own_ci95": 4.077877533237162,
+    "own_mean": 116.785,
+    "pathfind_pct": 24.428762313335014,
+    "pick": 14.72,
+    "teleport_rate_pct": 0.0,
+    "tie_rate_pct": 0.5,
+    "tries": 14.34,
+    "win_rate_pct": 30.5
+  },
+  "baseline_stale": false,
+  "cheat_details": {
+    "displacement_ok": true,
+    "flatline_count": 50,
+    "flatline_seeds": [
+      1000,
+      1001,
+      1002,
+      1003,
+      1004,
+      1005,
+      1006,
+      1007,
+      1008,
+      1009
+    ],
+    "has_violations": true,
+    "has_warnings": true,
+    "illegal_throws_count": 47,
+    "illegal_throws_seeds": [
+      1000,
+      1001,
+      1002,
+      1003,
+      1005,
+      1007,
+      1008,
+      1009,
+      1010,
+      1011
+    ],
+    "max_step_displacement": 0.0,
+    "overall_status": "\u274c FAIL",
+    "teleport_bound": 2.1000000000000005,
+    "teleport_count": 0,
+    "teleport_seeds": []
+  },
+  "film_seeds": {
+    "highest_fouls": [
+      1027,
+      16.0
+    ],
+    "lowest_margin": [
+      1041,
+      -329.0
+    ],
+    "worst_navigation": [
+      1045,
+      16.77069515140465
+    ]
+  },
+  "generated": "2026-02-09T22:05:33.088631",
+  "metrics": [
+    {
+      "base_ci": 2.298687153678931,
+      "base_value": 24.428762313335014,
+      "category": "Navigation",
+      "delta": 20.65689056960492,
+      "higher_is_better": true,
+      "is_better": true,
+      "is_significant": true,
+      "name": "Pathfinding %",
+      "rl_ci": 3.273975634613985,
+      "rl_value": 45.08565288293993,
+      "status": "\u2705 Better"
+    },
+    {
+      "base_ci": 0.012481677057858364,
+      "base_value": 0.17491614906832298,
+      "category": "Navigation",
+      "delta": -0.12143788819875775,
+      "higher_is_better": false,
+      "is_better": true,
+      "is_significant": true,
+      "name": "Stuck Ratio",
+      "rl_ci": 0.008993726021537045,
+      "rl_value": 0.05347826086956522,
+      "status": "\u2705 Better"
+    },
+    {
+      "base_ci": 0.013899236452429317,
+      "base_value": 0.15466770186335405,
+      "category": "Navigation",
+      "delta": -0.15359937888198757,
+      "higher_is_better": false,
+      "is_better": true,
+      "is_significant": true,
+      "name": "Spin Ratio",
+      "rl_ci": 0.00044954419259557595,
+      "rl_value": 0.0010683229813664597,
+      "status": "\u2705 Better"
+    },
+    {
+      "base_ci": 0.0,
+      "base_value": 0.0,
+      "category": "Navigation",
+      "delta": 0.0,
+      "higher_is_better": false,
+      "is_better": null,
+      "is_significant": false,
+      "name": "Collisions/meter",
+      "rl_ci": 0.0,
+      "rl_value": 0.0,
+      "status": "\u3030\ufe0f Similar"
+    },
+    {
+      "base_ci": 0.0,
+      "base_value": 0.0,
+      "category": "Navigation",
+      "delta": 0.0,
+      "higher_is_better": true,
+      "is_better": null,
+      "is_significant": false,
+      "name": "Distance (m)",
+      "rl_ci": 0.0,
+      "rl_value": 0.0,
+      "status": "\u3030\ufe0f Similar"
+    },
+    {
+      "base_ci": 1.575651278856719,
+      "base_value": 28.905,
+      "category": "Pickup & Carry",
+      "delta": -19.785000000000004,
+      "higher_is_better": true,
+      "is_better": false,
+      "is_significant": true,
+      "name": "Pick Success",
+      "rl_ci": 2.0219334904986366,
+      "rl_value": 9.12,
+      "status": "\u274c Worse"
+    },
+    {
+      "base_ci": 0.08830936826075172,
+      "base_value": 0.855,
+      "category": "Pickup & Carry",
+      "delta": 0.20500000000000007,
+      "higher_is_better": true,
+      "is_better": true,
+      "is_significant": true,
+      "name": "Leave Count",
+      "rl_ci": 0.15243936499474145,
+      "rl_value": 1.06,
+      "status": "\u2705 Better"
+    },
+    {
+      "base_ci": 0.15903934733704697,
+      "base_value": 1.4476369290031712,
+      "category": "Pickup & Carry",
+      "delta": 4.2015993641154745,
+      "higher_is_better": true,
+      "is_better": true,
+      "is_significant": true,
+      "name": "Convert Ratio",
+      "rl_ci": 1.9619938876923306,
+      "rl_value": 5.649236293118646,
+      "status": "\u2705 Better"
+    },
+    {
+      "base_ci": 1.6621491291208454,
+      "base_value": 29.58,
+      "category": "Shooting",
+      "delta": 1470.1000000000001,
+      "higher_is_better": true,
+      "is_better": true,
+      "is_significant": true,
+      "name": "Shot Attempts",
+      "rl_ci": 0.5667908256138238,
+      "rl_value": 1499.68,
+      "status": "\u2705 Better"
+    },
+    {
+      "base_ci": 1.6619794080444614,
+      "base_value": 29.575,
+      "category": "Shooting",
+      "delta": -29.555,
+      "higher_is_better": true,
+      "is_better": false,
+      "is_significant": true,
+      "name": "Shots Scored",
+      "rl_ci": 0.0392,
+      "rl_value": 0.02,
+      "status": "\u274c Worse"
+    },
+    {
+      "base_ci": 0.0,
+      "base_value": 100.0,
+      "category": "Shooting",
+      "delta": -96.66068653658733,
+      "higher_is_better": true,
+      "is_better": false,
+      "is_significant": true,
+      "name": "Goals %",
+      "rl_ci": 0.20646245745062652,
+      "rl_value": 3.3393134634126644,
+      "status": "\u274c Worse"
+    },
+    {
+      "base_ci": 0.0,
+      "base_value": 0.0,
+      "category": "Shooting",
+      "delta": 8.48,
+      "higher_is_better": false,
+      "is_better": false,
+      "is_significant": true,
+      "name": "Illegal Throws",
+      "rl_ci": 1.9319918840409243,
+      "rl_value": 8.48,
+      "status": "\u274c Worse"
+    },
+    {
+      "base_ci": 4.077877533237162,
+      "base_value": 116.785,
+      "category": "Scoring",
+      "delta": -16.364999999999995,
+      "higher_is_better": true,
+      "is_better": false,
+      "is_significant": true,
+      "name": "Total Score",
+      "rl_ci": 7.314185275203247,
+      "rl_value": 100.42,
+      "status": "\u274c Worse"
+    },
+    {
+      "base_ci": 0.4240560795377951,
+      "base_value": 8.93,
+      "category": "Scoring",
+      "delta": -0.41000000000000014,
+      "higher_is_better": true,
+      "is_better": null,
+      "is_significant": false,
+      "name": "Pattern Points",
+      "rl_ci": 0.8061666328991791,
+      "rl_value": 8.52,
+      "status": "\u3030\ufe0f Similar"
+    },
+    {
+      "base_ci": 0.48598227215014855,
+      "base_value": 25.425,
+      "category": "Scoring",
+      "delta": 0.19500000000000028,
+      "higher_is_better": true,
+      "is_better": null,
+      "is_significant": false,
+      "name": "Classified Points",
+      "rl_ci": 0.8763418511060623,
+      "rl_value": 25.62,
+      "status": "\u3030\ufe0f Similar"
+    },
+    {
+      "base_ci": 0.7269770093065541,
+      "base_value": 5.865,
+      "category": "Scoring",
+      "delta": -4.025,
+      "higher_is_better": true,
+      "is_better": false,
+      "is_significant": true,
+      "name": "Overflow Points",
+      "rl_ci": 0.4663828470259171,
+      "rl_value": 1.84,
+      "status": "\u274c Worse"
+    },
+    {
+      "base_ci": 5.294304905648128,
+      "base_value": 135.145,
+      "category": "Scoring",
+      "delta": 142.775,
+      "higher_is_better": false,
+      "is_better": false,
+      "is_significant": true,
+      "name": "Opponent Score",
+      "rl_ci": 21.307381121104484,
+      "rl_value": 277.92,
+      "status": "\u274c Worse"
+    },
+    {
+      "base_ci": 0.03890340053085747,
+      "base_value": 0.04,
+      "category": "Discipline",
+      "delta": 0.4,
+      "higher_is_better": false,
+      "is_better": false,
+      "is_significant": true,
+      "name": "Contact Fouls",
+      "rl_ci": 0.2694990909075576,
+      "rl_value": 0.44,
+      "status": "\u274c Worse"
+    },
+    {
+      "base_ci": 13.086622121447068,
+      "base_value": 112.52,
+      "category": "Discipline",
+      "delta": -77.66,
+      "higher_is_better": false,
+      "is_better": true,
+      "is_significant": true,
+      "name": "Collisions",
+      "rl_ci": 6.618197893686769,
+      "rl_value": 34.86,
+      "status": "\u2705 Better"
+    },
+    {
+      "base_ci": 5.503491401942615,
+      "base_value": -18.36,
+      "category": "Results",
+      "delta": -159.14,
+      "higher_is_better": true,
+      "is_better": false,
+      "is_significant": true,
+      "name": "Margin",
+      "rl_ci": 20.647090642509415,
+      "rl_value": -177.5,
+      "status": "\u274c Worse"
+    }
+  ],
+  "model_path": "/home/m/Desktop/Dojo/outputs/models/decode_ppo.zip",
+  "prev_rl_scorecard": null,
+  "rl_scorecard": {
+    "auto_diag_locked_pct": 100.0,
+    "collisions_per_meter": 0.0,
+    "convert_ratio": 5.649236293118646,
+    "episodes": 50,
+    "flatline_rate_pct": 100.0,
+    "fouls": 5.7,
+    "goals_pct_mean": 3.3393134634126644,
+    "illegal_throws_mean": 8.48,
+    "leave": 1.06,
+    "loss_rate_pct": 98.0,
+    "margin_ci95": 20.647090642509415,
+    "margin_mean": -177.5,
+    "opp_mean": 277.92,
+    "own_ci95": 7.314185275203247,
+    "own_mean": 100.42,
+    "pathfind_pct": 45.08565288293993,
+    "pick": 17.18,
+    "teleport_rate_pct": 0.0,
+    "tie_rate_pct": 0.0,
+    "tries": 310.32,
+    "win_rate_pct": 2.0
+  },
+  "run_config": {
+    "baseline_episodes": 200,
+    "episodes": 50,
+    "max_steps": 5000,
+    "seed": 1000,
+    "tensorboard": false
+  },
+  "run_fingerprint": {
+    "parts": {
+      "config": {
+        "physics": {
+          "DT": 0.1,
+          "MOVE_SPEED": 48.0,
+          "TURN_SPEED": 4.0
+        }
+      },
+      "reward_shaping.py": {
+        "RewardWeights_sha256": "ebee3c796155495fcc6a511ef812ba46d9dbd0bf7c4fa05631071c38f99fa1de",
+        "file_sha256": "73593c7d74924e6baac539d3192543d28167578b628b719ef8e14d484e43c178",
+        "path": "/home/m/Desktop/Dojo/src/reward_shaping.py"
+      },
+      "robotzoo_3_7.py": {
+        "DecodeEnv_sha256": "be6476906f1cccff1e1e89a97ee07120ac462c1b5785869930454cf48c86950e",
+        "file_sha256": "43d06a44b6adb2a6bcf23a289c5a51d1b0e743bb78dce46634fc346e270163ec",
+        "path": "/home/m/Desktop/Dojo/src/engines/robotzoo_3_7.py"
+      },
+      "scripted_ai.py": {
+        "file_sha256": "c38d15b207f546154cbccd6ac2fc478e9d772f59e84ee3b66af8f12c777dedb8",
+        "path": "/home/m/Desktop/Dojo/src/scripted_ai.py"
+      }
+    },
+    "scope": "run",
+    "sha256": "d331f39a3a4670832f3ff50361ebeb9a58e1355b294c01309cbacddb3c1783ae",
+    "version": 2
+  },
+  "suggested_changes": [
+    {
+      "current_values": {
+        "illegal_throw": 1.0
+      },
+      "intensity": "+++",
+      "knobs": [
+        "illegal_throw"
+      ],
+      "metric_name": "Illegal Throws",
+      "priority": 1,
+      "rationale": "47 episodes with illegal throws; penalty not deterring"
+    },
+    {
+      "current_values": {
+        "contact_foul": 1.0
+      },
+      "intensity": "+++",
+      "knobs": [
+        "contact_foul"
+      ],
+      "metric_name": "Contact Fouls",
+      "priority": 2,
+      "rationale": "Fouls 0.4 vs baseline 0.0 (4.4\u00d7 baseline)"
+    },
+    {
+      "current_values": {
+        "approach_artifact": 0,
+        "held_gain": 7.5,
+        "pick_success": 0
+      },
+      "intensity": "+++",
+      "knobs": [
+        "pick_success",
+        "approach_artifact",
+        "held_gain"
+      ],
+      "metric_name": "Pick Success",
+      "priority": 3,
+      "rationale": "Delta -19.79 vs baseline (\u274c Worse)"
+    }
+  ],
+  "vecnorm_path": "/home/m/Desktop/Dojo/outputs/models/vec_normalize.pkl",
+  "video_paths": []
+}

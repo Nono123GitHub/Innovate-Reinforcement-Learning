@@ -1,0 +1,68 @@
+{
+  "baseline_fingerprint": {
+    "parts": {
+      "config": {
+        "physics": {
+          "DT": 0.1,
+          "MOVE_SPEED": 48.0,
+          "TURN_SPEED": 4.0
+        }
+      },
+      "robotzoo_3_7.py": {
+        "DecodeEnv_sha256": "be6476906f1cccff1e1e89a97ee07120ac462c1b5785869930454cf48c86950e",
+        "file_sha256": "43d06a44b6adb2a6bcf23a289c5a51d1b0e743bb78dce46634fc346e270163ec",
+        "path": "/home/m/Desktop/Dojo/src/engines/robotzoo_3_7.py"
+      },
+      "scripted_ai.py": {
+        "file_sha256": "c38d15b207f546154cbccd6ac2fc478e9d772f59e84ee3b66af8f12c777dedb8",
+        "path": "/home/m/Desktop/Dojo/src/scripted_ai.py"
+      }
+    },
+    "scope": "baseline",
+    "sha256": "788dfe49f68310cc554e9f5cd96244c7b5d5db4a552575a108b5b823fcbf35f7",
+    "version": 2
+  },
+  "baseline_id": "expert_vs_expert_eps200_seed1000",
+  "created": "09/02/2026 22:01",
+  "run_fingerprint": {
+    "parts": {
+      "config": {
+        "physics": {
+          "DT": 0.1,
+          "MOVE_SPEED": 48.0,
+          "TURN_SPEED": 4.0
+        }
+      },
+      "reward_shaping.py": {
+        "RewardWeights_sha256": "ebee3c796155495fcc6a511ef812ba46d9dbd0bf7c4fa05631071c38f99fa1de",
+        "file_sha256": "73593c7d74924e6baac539d3192543d28167578b628b719ef8e14d484e43c178",
+        "path": "/home/m/Desktop/Dojo/src/reward_shaping.py"
+      },
+      "robotzoo_3_7.py": {
+        "DecodeEnv_sha256": "be6476906f1cccff1e1e89a97ee07120ac462c1b5785869930454cf48c86950e",
+        "file_sha256": "43d06a44b6adb2a6bcf23a289c5a51d1b0e743bb78dce46634fc346e270163ec",
+        "path": "/home/m/Desktop/Dojo/src/engines/robotzoo_3_7.py"
+      },
+      "scripted_ai.py": {
+        "file_sha256": "c38d15b207f546154cbccd6ac2fc478e9d772f59e84ee3b66af8f12c777dedb8",
+        "path": "/home/m/Desktop/Dojo/src/scripted_ai.py"
+      }
+    },
+    "scope": "run",
+    "sha256": "d331f39a3a4670832f3ff50361ebeb9a58e1355b294c01309cbacddb3c1783ae",
+    "version": 2
+  },
+  "run_meta": {
+    "created_ts": 1770669898.2168455,
+    "deterministic": false,
+    "episodes": 200,
+    "hero_level": "EXPERT",
+    "kind": "baseline",
+    "model_path": "",
+    "opp_level": "EXPERT",
+    "policy": "SCRIPTED(EXPERT)",
+    "seed_end": 1199,
+    "seed_start": 1000,
+    "vecnorm_path": ""
+  }
+}

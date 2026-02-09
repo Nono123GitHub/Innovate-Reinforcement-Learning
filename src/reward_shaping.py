@@ -1,15 +1,18 @@
 """RL reward shaping weights. Single source of truth for reward knobs.
 
-VERSION 5: Properly scaled reward hierarchy.
+VERSION 6: Fix launch spam exploit.
 
-Key changes from V4:
-- approach_target: 0.3 → 0.08 (was dominating, now breadcrumb)
-- held_gain: 1.0 → 7.5 (pickup is key milestone)
-- shot_scored: 1.5 → 20.0 (goal achievement must dominate)
-- score_delta: 0.05 → 0.0 (redundant + delayed credit assignment)
-- dry_fire: 50.0 → 10.0 (harsh but recoverable)
+Key changes from V5:
+- illegal_throw: 1.0 → 10.0 (match dry_fire - agent was exploiting low penalty)
+- held_gain: 7.5 → 12.0 (increase pickup incentive)
+- contact_foul: 1.0 → 3.0 (agent has 4.4× more fouls than baseline)
+- stuck_step: 0.2 → 0.5 (agent stuck in flatline loops)
+- spin_step: 0.2 → 0.5 (discourage action spam)
 
-Hierarchy: Scoring (60) > Pickup (22.5) > Navigation (6) > Milestones (1-2)
+CRITICAL FIX: Agent learned to spam launch from illegal positions because
+illegal_throw=-1.0 was much cheaper than dry_fire=-10.0. Now both are -10.0.
+
+Hierarchy: Scoring (60) > Pickup (36) > Navigation (6) > Milestones (1-2)
 """
 from __future__ import annotations
 from dataclasses import dataclass
@@ -35,7 +38,7 @@ class RewardWeights:
     # ===========================================
     # PICKUP & CARRY SHAPING
     # ===========================================
-    held_gain: float = 7.5 # Sparse - major milestone when artifact count increases (key action)
+    held_gain: float = 12.0 # Sparse - major milestone when artifact count increases (key action)
     enter_launch_legal: float = 1.0 # Sparse - first entry into legal launch zone (milestone)
     enter_shot_ready: float = 1.0 # Sparse - achieving proper aim in launch zone (milestone)
     carry_step: float = 0.02 # Dense - time penalty while carrying (creates urgency to shoot)
@@ -49,10 +52,10 @@ class RewardWeights:
     # ===========================================
     # PENALTIES
     # ===========================================
-    stuck_step: float = 0.2 # Dense - penalty for immobility (encourages movement)
-    spin_step: float = 0.2 # Dense - penalty for spinning in place (encourages purposeful motion)
-    contact_foul: float = 1.0 # Sparse - collision with robot or wall
-    illegal_throw: float = 1.0 # Sparse - shooting outside legal launch zone
+    stuck_step: float = 0.5 # Dense - penalty for immobility (encourages movement)
+    spin_step: float = 0.5 # Dense - penalty for spinning in place (encourages purposeful motion)
+    contact_foul: float = 3.0 # Sparse - collision with robot or wall
+    illegal_throw: float = 10.0 # Sparse - CRITICAL: must match dry_fire to prevent exploit
     dry_fire: float = 10.0 # Sparse - shooting with no ammo (strong deterrent, 2× max reward)
 
 
