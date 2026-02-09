@@ -72,7 +72,7 @@ TRAINING_CONFIG = {
     "norm_reward": True,       # V5 rewards (20-100 range) normalized to [-1, 1] for PPO stability
     "clip_obs": 10.0,
     "learning_rate": 3e-4,     # INCREASED for faster learning
-    "ent_coef": 0.001,         # LOW entropy (was 0.08) - prevents random launch spam
+    "ent_coef": 0.01,          # INCREASED 10× - force exploration to escape spam local minimum
     "batch_size": 256,         # FIXED: Consistent batch size
     "rl_auto_only": True,      # Train only on AUTO + TRANSITION periods
 }
