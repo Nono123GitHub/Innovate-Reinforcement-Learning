@@ -1,0 +1,120 @@
+"""
+physics_step.py - Centralized robot motion integration + collision resolution.
+
+This module contains the "physics core" of the DECODE environment:
+- Momentum smoothing (desired_v/desired_w -> velocity_x/angular_velocity)
+- Pose integration (angle, then x/y along heading)
+- Wall clamping to field bounds
+- Robot-robot collision separation (simple push-apart)
+
+Design goals:
+- Keep robotzoo_3_7.py step() readable.
+- Preserve the exact behavior of the original inline implementation.
+- Minimal dependencies: operates on the Robot objects in-place.
+
+The environment remains responsible for:
+- Actions -> desired_v/desired_w (already set before calling here)
+- Diagnostics counters and logs
+- Foul logic (can be attached via on_collision_pair callback)
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Callable, Dict, List, Optional, Tuple
+
+from src.decode_types import Config, Robot
+
+CollisionCallback = Callable[[int, int, Robot, Robot], None]
+
+
+def integrate_and_collide(
+    *,
+    robots: List[Robot],
+    cfg: Config,
+    dt: float,
+    on_collision_pair: Optional[CollisionCallback] = None,
+) -> Dict[str, List]:
+    """
+    Integrate robot motion and resolve collisions in-place.
+
+    Args:
+        robots: List of Robot objects (mutated in-place).
+        cfg: Global Config (field + physics used here).
+        dt: Simulation timestep.
+        on_collision_pair: Optional callback invoked *before* resolving a collision pair.
+            Signature: (i, j, r1, r2). Called only for pairs that satisfy:
+              dist < (2*ROBOT_RADIUS) and dist > 0.001
+            This is used by the environment to apply rule/diagnostic logic (e.g., contact fouls)
+            without embedding that logic here.
+
+    Returns:
+        dict with:
+          - "wall_clamped_indices": list[int] of robots that were clamped this step
+          - "collision_pairs": list[tuple[int,int]] of collision pairs detected this step
+    """
+    # ---- Momentum smoothing ----
+    alpha = cfg.physics.MOMENTUM_FACTOR
+    for r in robots:
+        r.velocity_x = (1 - alpha) * r.desired_v + alpha * r.velocity_x
+        r.angular_velocity = (1 - alpha) * r.desired_w + alpha * r.angular_velocity
+
+    # ---- Integrate pose + clamp to bounds ----
+    half = cfg.field.ROBOT_SIDE / 2.0
+    min_xy = half
+    max_xy = cfg.field.FIELD_SIZE - half
+
+    wall_clamped_indices: List[int] = []
+    for idx, r in enumerate(robots):
+        # Angle update (wrap to [-pi, pi])
+        r.angle = (r.angle + r.angular_velocity * dt + math.pi) % (2 * math.pi) - math.pi
+
+        raw_x = r.x + r.velocity_x * dt * math.cos(r.angle)
+        raw_y = r.y + r.velocity_x * dt * math.sin(r.angle)
+
+        clamped_x = max(min_xy, min(max_xy, raw_x))
+        clamped_y = max(min_xy, min(max_xy, raw_y))
+
+        if (clamped_x != raw_x) or (clamped_y != raw_y):
+            wall_clamped_indices.append(idx)
+
+        r.x = clamped_x
+        r.y = clamped_y
+
+    # ---- Robot-robot collision resolution ----
+    collision_pairs: List[Tuple[int, int]] = []
+    min_dist = cfg.field.ROBOT_RADIUS * 2.0
+
+    n = len(robots)
+    for i in range(n):
+        for j in range(i + 1, n):
+            r1, r2 = robots[i], robots[j]
+            dx = r1.x - r2.x
+            dy = r1.y - r2.y
+            dist = math.hypot(dx, dy)
+
+            if dist < min_dist and dist > 0.001:
+                collision_pairs.append((i, j))
+
+                if on_collision_pair is not None:
+                    on_collision_pair(i, j, r1, r2)
+
+                overlap = min_dist - dist
+                nx = dx / dist
+                ny = dy / dist
+                push = overlap * 0.5
+
+                r1.x += nx * push
+                r1.y += ny * push
+                r2.x -= nx * push
+                r2.y -= ny * push
+
+    # Final clamp after collision pushes
+    for r in robots:
+        r.x = max(min_xy, min(max_xy, r.x))
+        r.y = max(min_xy, min(max_xy, r.y))
+
+    return {
+        "wall_clamped_indices": wall_clamped_indices,
+        "collision_pairs": collision_pairs,
+    }

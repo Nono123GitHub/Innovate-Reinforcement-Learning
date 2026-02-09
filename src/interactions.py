@@ -1,0 +1,365 @@
+"""
+src.interactions
+
+Pickup / Launch / Gate interactions for the DECODE environment.
+
+Boundary rules:
+- This module MUST NOT import DecodeEnv, renderer code, or Gymnasium.
+- It operates on (state, cfg) and uses provided callables and RNG.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, Tuple, Optional
+
+import numpy as np
+
+from src import fouls
+from src.decode_types import Alliance, GamePeriod, Artifact, Robot, GameState, Config
+
+
+def move_artifact_to_loading_zone(state: GameState, cfg: Config, np_random: Any, artifact: Artifact, target_alliance: Alliance) -> None:
+    """Move an artifact to a loading zone after overflow or gate push."""
+    if target_alliance == Alliance.RED:
+        artifact.x = float(np_random.uniform(4.0, 20.0))
+        artifact.y = float(np_random.uniform(4.0, 20.0))
+    else:
+        artifact.x = float(np_random.uniform(124.0, 140.0))
+        artifact.y = float(np_random.uniform(4.0, 20.0))
+
+    artifact.classified = False
+    artifact.overflow = False
+    state.artifacts.append(artifact)
+
+
+def _in_rect(x: float, y: float, rect: Tuple[float, float, float, float]) -> bool:
+    rx, ry, rw, rh = rect
+    return (rx <= x <= (rx + rw)) and (ry <= y <= (ry + rh))
+
+
+def _on_any_ramp_xy(x: float, y: float, cfg: Config) -> bool:
+    # Hard constraint in physics prevents robot entry, but we also disallow interacting
+    # with artifacts located inside the ramp rectangles.
+    return _in_rect(x, y, cfg.field.BLUE_RAMP_RECT) or _in_rect(x, y, cfg.field.RED_RAMP_RECT)
+
+
+def _launch_would_score_goal(robot: Robot, cfg: Config, goal_pos: Tuple[float, float]) -> bool:
+    """True if a launch from robot pose satisfies goal geometry (range + aim) for a given goal."""
+    gx, gy = goal_pos
+    dist = math.hypot(gx - robot.x, gy - robot.y)
+    if dist > cfg.physics.LAUNCH_RANGE:
+        return False
+
+    angle_to_goal = math.atan2(gy - robot.y, gx - robot.x)
+    angle_diff = (angle_to_goal - robot.angle + math.pi) % (2 * math.pi) - math.pi
+    return abs(angle_diff) <= cfg.physics.LAUNCH_ANGLE_TOLERANCE
+
+
+def _choose_scoring_goal(robot: Robot, cfg: Config) -> Optional[Tuple[Alliance, Tuple[float, float]]]:
+    """Choose which goal (if any) the robot is effectively shooting at.
+
+    If both goals are geometrically "scoreable" (rare), we choose the one with the
+    smaller |angle_diff| (tie-breaker by distance).
+    """
+    candidates: list[Tuple[Alliance, Tuple[float, float], float, float]] = []
+    for a, pos in ((Alliance.BLUE, cfg.field.BLUE_GOAL_POS), (Alliance.RED, cfg.field.RED_GOAL_POS)):
+        gx, gy = pos
+        dist = math.hypot(gx - robot.x, gy - robot.y)
+        if dist > cfg.physics.LAUNCH_RANGE:
+            continue
+        angle_to_goal = math.atan2(gy - robot.y, gx - robot.x)
+        angle_diff = (angle_to_goal - robot.angle + math.pi) % (2 * math.pi) - math.pi
+        if abs(angle_diff) <= cfg.physics.LAUNCH_ANGLE_TOLERANCE:
+            candidates.append((a, pos, abs(angle_diff), dist))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda t: (t[2], t[3]))
+    a, pos, _, _ = candidates[0]
+    return a, pos
+
+def apply_interactions(
+    *,
+    state: GameState,
+    cfg: Config,
+    robot_idx: int,
+    controlled_robot_idx: int,
+    pickup: bool,
+    launch: bool,
+    push: bool,
+    launch_is_legal_fn,
+    np_random: Any,
+) -> Dict[str, int]:
+    """Apply pickup/launch/gate interactions for one robot for this step.
+
+    IMPORTANT:
+    - "Hero" counters (returned in `inc`) are updated for the controlled robot in ALL periods.
+    - AUTO/TRANSITION diagnostics in GameState are only updated while auto_diag_locked is False.
+    """
+    inc: Dict[str, int] = {
+        "hero_pick_success": 0,
+        "hero_shot_attempts": 0,
+        "hero_shot_scored": 0,
+        "hero_illegal_throws": 0,
+    }
+
+    robot: Robot = state.robots[robot_idx]
+    diag_active = (not state.auto_diag_locked) and (state.period in (GamePeriod.AUTONOMOUS, GamePeriod.TRANSITION))
+
+    # Helper: ramp area (hard constraint in physics, but keep pickup extra-safe)
+    def _in_ramp_area(x: float, y: float) -> bool:
+        bx, by, bw, bh = cfg.field.BLUE_RAMP_RECT
+        rx, ry, rw, rh = cfg.field.RED_RAMP_RECT
+        if (bx <= x <= bx + bw) and (by <= y <= by + bh):
+            return True
+        if (rx <= x <= rx + rw) and (ry <= y <= ry + rh):
+            return True
+        return False
+
+    # ------------------------------------------------------------
+    # Pickup
+    # ------------------------------------------------------------
+    if pickup and len(robot.artifacts_held) < cfg.scoring.MAX_ARTIFACTS_HELD:
+        for artifact in list(state.artifacts):
+            # HARD CONSTRAINT: artifacts in ramp rectangles are not interactable
+            if _on_any_ramp_xy(float(artifact.x), float(artifact.y), cfg):
+                continue
+            # Ignore out-of-field artifacts
+            if not (0.0 <= artifact.x <= cfg.field.FIELD_SIZE and 0.0 <= artifact.y <= cfg.field.FIELD_SIZE):
+                continue
+            # Never allow pickup from ramp regions (hard constraint safety net)
+            if _in_ramp_area(float(artifact.x), float(artifact.y)):
+                continue
+
+            if math.hypot(float(artifact.x) - float(robot.x), float(artifact.y) - float(robot.y)) < cfg.physics.PICKUP_RANGE:
+                # G402.B (pickup-only): picking up an opponent pre-staged artifact during AUTO is a MAJOR FOUL.
+                if state.period == GamePeriod.AUTONOMOUS and getattr(artifact, "pre_staged", False) and getattr(artifact, "side", robot.alliance) != robot.alliance:
+                    fouls.record_auto_prestaged_pickup_foul(
+                        state=state,
+                        robot=robot,
+                        robot_idx=robot_idx,
+                        controlled_robot_idx=controlled_robot_idx,
+                    )
+
+                artifact.pre_staged = False
+                robot.artifacts_held.append(artifact)
+                state.artifacts.remove(artifact)
+
+                # Hero + AUTO diagnostics
+                if robot_idx == controlled_robot_idx:
+                    inc["hero_pick_success"] += 1
+                if diag_active:
+                    if robot.alliance == Alliance.RED:
+                        state.auto_diag_pick_success_red += 1
+                    else:
+                        state.auto_diag_pick_success_blue += 1
+                break
+
+    # ------------------------------------------------------------
+    # Launch: attempts + illegal throw diagnostics (foul assessment is done in the resolution block
+    # where we can also detect G419 opponent-goal violations without double-counting).
+    # ------------------------------------------------------------
+    if launch and state.period != GamePeriod.TRANSITION:
+        # Shot attempt always counts for hero metrics
+        if robot_idx == controlled_robot_idx:
+            inc["hero_shot_attempts"] += 1
+
+        # AUTO diagnostics attempt count (frozen after TELEOP starts)
+        if diag_active:
+            if robot.alliance == Alliance.RED:
+                state.auto_diag_shot_attempts_red += 1
+            else:
+                state.auto_diag_shot_attempts_blue += 1
+
+        # Illegal throw diagnostics: launching while holding outside the launch zone/line.
+        if len(robot.artifacts_held) > 0 and (not launch_is_legal_fn(robot)):
+            if robot_idx == controlled_robot_idx:
+                inc["hero_illegal_throws"] += 1
+            if diag_active:
+                if robot.alliance == Alliance.RED:
+                    state.auto_diag_illegal_throws_red += 1
+                else:
+                    state.auto_diag_illegal_throws_blue += 1
+
+
+    # ------------------------------------------------------------
+    # Launch resolution (legal OR illegal): a launch is a throw.
+    #
+    # Rule alignment:
+    # - G416 assesses a MINOR FOUL per LAUNCHED SCORING ELEMENT outside the LAUNCH ZONE/LINE,
+    #   and a MAJOR FOUL if it enters the open top of the GOAL.
+    # - The excerpt does not state that such a scored element "does not score"; therefore we
+    #   keep scoring behavior unchanged and apply the foul in addition.
+    #
+    # Simulation simplification:
+    # - If it doesn't score, we still remove the artifact from the robot and place it on the field
+    #   in the direction the robot is facing (a rough "throw" landing point).
+    # ------------------------------------------------------------
+    if launch and (len(robot.artifacts_held) > 0) and (state.period != GamePeriod.TRANSITION):
+        is_red = (robot.alliance == Alliance.RED)
+        ramp = state.red_ramp if is_red else state.blue_ramp
+        opp_alliance = Alliance.BLUE if is_red else Alliance.RED
+
+        # Determine which goal (if any) this throw would enter.
+        goal_choice = _choose_scoring_goal(robot, cfg)  # (goal_alliance, goal_pos) or None
+        would_score_any_goal = goal_choice is not None
+        would_score_opponent_goal = (goal_choice is not None) and (goal_choice[0] != robot.alliance)
+        scored_in_own_goal = (goal_choice is not None) and (goal_choice[0] == robot.alliance)
+
+        # Always consume exactly one artifact when launch is pressed while holding.
+        art = robot.artifacts_held.pop(0)
+        art.pre_staged = False
+        art.side = None
+
+        # G419: launching into the opponent goal is a MAJOR FOUL per artifact + opponent "Pattern RP".
+        # In this environment, "Pattern RP" is modeled as +2 points via *_rp_bonus_events.
+        if would_score_opponent_goal:
+            if robot.alliance == Alliance.RED:
+                state.red_major_fouls += 1
+                state.blue_rp_bonus_events += 1
+            else:
+                state.blue_major_fouls += 1
+                state.red_rp_bonus_events += 1
+
+            # Do NOT score this artifact. Drop it back onto the field just in front of the target goal.
+            gx, gy = goal_choice[1]
+            art.classified = False
+            art.overflow = False
+            art.in_depot = False
+            art.scored_period = None
+            art.alliance_scored = None
+
+            art_rad = cfg.physics.ARTIFACT_DIAMETER / 2.0
+            nx = float(gx)
+            ny = float(gy) - 12.0
+
+            fs = cfg.field.FIELD_SIZE
+            nx = max(art_rad, min(fs - art_rad, nx))
+            ny = max(art_rad, min(fs - art_rad, ny))
+
+            # Ensure it doesn't land inside ramps
+            if _in_rect(nx, ny, cfg.field.BLUE_RAMP_RECT):
+                rx, ry, rw, rh = cfg.field.BLUE_RAMP_RECT
+                nx = (rx + rw) + art_rad + 1e-6
+            elif _in_rect(nx, ny, cfg.field.RED_RAMP_RECT):
+                rx, ry, rw, rh = cfg.field.RED_RAMP_RECT
+                nx = rx - art_rad - 1e-6
+
+            art.x = float(nx)
+            art.y = float(ny)
+            state.artifacts.append(art)
+
+        else:
+            # If the throw is illegal (outside Launch Zone/Line), assess G416 foul (minor or major).
+            if not launch_is_legal_fn(robot):
+                fouls.record_illegal_throw_foul(
+                    state=state,
+                    robot=robot,
+                    robot_idx=robot_idx,
+                    controlled_robot_idx=controlled_robot_idx,
+                    scored_like_goal=bool(would_score_any_goal),
+                )
+
+            if scored_in_own_goal:
+                # Count as a scored shot for metrics regardless of legality.
+                if robot_idx == controlled_robot_idx:
+                    inc["hero_shot_scored"] += 1
+                if diag_active:
+                    if robot.alliance == Alliance.RED:
+                        state.auto_diag_shot_scored_red += 1
+                    else:
+                        state.auto_diag_shot_scored_blue += 1
+
+                art.alliance_scored = robot.alliance
+                art.scored_period = state.period
+
+                if not ramp.is_full():
+                    art.classified = True
+                    art.overflow = False
+                    ramp.artifacts.append(art)
+                    if is_red:
+                        state.red_classified_count += 1
+                    else:
+                        state.blue_classified_count += 1
+                else:
+                    # Overflow: send through the "tunnel" to opponent loading zone
+                    art.classified = False
+                    art.overflow = True
+                    if is_red:
+                        state.red_overflow_count += 1
+                    else:
+                        state.blue_overflow_count += 1
+                    move_artifact_to_loading_zone(state, cfg, np_random, art, opp_alliance)
+            else:
+                # Miss: it still leaves the robot (a throw). Place it on the field in front of the robot.
+                art.classified = False
+                art.overflow = False
+                art.in_depot = False
+                art.scored_period = None
+                art.alliance_scored = None
+
+                art_rad = cfg.physics.ARTIFACT_DIAMETER / 2.0
+                # Use a longer distance than an "eject" so it behaves like a throw.
+                throw_dist = min(cfg.physics.LAUNCH_RANGE * 0.5, 30.0)
+                nx = float(robot.x) + math.cos(float(robot.angle)) * throw_dist
+                ny = float(robot.y) + math.sin(float(robot.angle)) * throw_dist
+                # Add small lateral scatter so repeats don't stack perfectly.
+                scatter = float(np_random.uniform(-3.0, 3.0))
+                nx += -math.sin(float(robot.angle)) * scatter
+                ny += math.cos(float(robot.angle)) * scatter
+
+                fs = cfg.field.FIELD_SIZE
+                nx = max(art_rad, min(fs - art_rad, nx))
+                ny = max(art_rad, min(fs - art_rad, ny))
+
+                # Ramp Artifact violation (G418-style): if the throw would place the artifact on a ramp.
+                if _in_rect(nx, ny, cfg.field.BLUE_RAMP_RECT) or _in_rect(nx, ny, cfg.field.RED_RAMP_RECT):
+                    fouls.record_ramp_artifact_contact_foul(
+                        state=state,
+                        offender_alliance=robot.alliance,
+                    )
+
+                # Ensure it doesn't remain inside ramps (hard constraint safety net)
+                if _in_rect(nx, ny, cfg.field.BLUE_RAMP_RECT):
+                    rx, ry, rw, rh = cfg.field.BLUE_RAMP_RECT
+                    nx = (rx + rw) + art_rad + 1e-6
+                elif _in_rect(nx, ny, cfg.field.RED_RAMP_RECT):
+                    rx, ry, rw, rh = cfg.field.RED_RAMP_RECT
+                    nx = rx - art_rad - 1e-6
+
+                art.x = float(nx)
+                art.y = float(ny)
+                state.artifacts.append(art)
+
+    # ------------------------------------------------------------
+    # Gate push (release ramp -> opponent loading)
+    # ------------------------------------------------------------
+    if push:
+        is_red = (robot.alliance == Alliance.RED)
+
+        our_gate = state.red_gate if is_red else state.blue_gate
+        our_ramp = state.red_ramp if is_red else state.blue_ramp
+        opp_alliance = Alliance.BLUE if is_red else Alliance.RED
+
+        our_gate_zone = cfg.field.RED_GATE_ZONE_RECT if is_red else cfg.field.BLUE_GATE_ZONE_RECT
+        opp_gate_zone = cfg.field.BLUE_GATE_ZONE_RECT if is_red else cfg.field.RED_GATE_ZONE_RECT
+
+        # G417: contacting/attempting to push the opponent gate is a MAJOR FOUL + opponent "Pattern RP".
+        if _in_rect(float(robot.x), float(robot.y), opp_gate_zone):
+            if robot.alliance == Alliance.RED:
+                state.red_major_fouls += 1
+                state.blue_rp_bonus_events += 1
+            else:
+                state.blue_major_fouls += 1
+                state.red_rp_bonus_events += 1
+        # Legal push only if within the exact gate zone rectangle (2.75" × 10").
+        elif _in_rect(float(robot.x), float(robot.y), our_gate_zone):
+            if our_gate.cooldown_remaining <= 0 and our_gate.is_closed:
+                our_gate.is_closed = False
+                our_gate.cooldown_remaining = cfg.scoring.GATE_COOLDOWN
+                for art in our_ramp.artifacts:
+                    art.classified = False
+                    move_artifact_to_loading_zone(state, cfg, np_random, art, opp_alliance)
+                our_ramp.artifacts.clear()
+
+    return inc

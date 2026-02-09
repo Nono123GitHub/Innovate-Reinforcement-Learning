@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Virtual environments
+venv/
+env/
+ENV/
+
+# Jupyter Notebook
+.ipynb_checkpoints
+*.ipynb
+
+# Training outputs
+outputs/models/*.zip
+outputs/models/*.pkl
+outputs/logs/
+outputs/eval/*/videos/
+
+# Keep BEST_EVER and _latest
+!outputs/models/BEST_EVER/
+!outputs/eval/_latest/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.cursor/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temporary files
+*.tmp
+*.bak
+*.log
+
+# Large model files (keep tracked ones)
+*.pth
+*.pt
+*.ckpt
+
+# Data (uncomment if you have large datasets)
+# data/
