@@ -341,6 +341,18 @@ class PygameRenderer:
         pygame.draw.rect(bg, self.COLORS["WHITE"], blz_rect, 2)
         self._draw_text("LOADING", f.BLUE_LOADING_RECT[0]+6, f.BLUE_LOADING_RECT[1]+6, self.COLORS["BLACK"], 9, surface=bg)
 
+        # Secret tunnel inner boundary lines (from bottom of ramp to top of loading zone)
+        # RED tunnel: inner edge at x=136 (left edge of tunnel/ramp), y=24 to y=72
+        rt = f.RED_SECRET_TUNNEL_RECT  # (136, 24, 8, 48)
+        p1 = self._to_screen(rt[0], rt[1])
+        p2 = self._to_screen(rt[0], rt[1] + rt[3])
+        pygame.draw.line(bg, self.COLORS["RED"], p1, p2, 2)
+        # BLUE tunnel: inner edge at x=8 (right edge of tunnel/ramp), y=24 to y=72
+        bt = f.BLUE_SECRET_TUNNEL_RECT  # (0, 24, 8, 48)
+        p1 = self._to_screen(bt[0] + bt[2], bt[1])
+        p2 = self._to_screen(bt[0] + bt[2], bt[1] + bt[3])
+        pygame.draw.line(bg, self.COLORS["BLUE"], p1, p2, 2)
+
         # Start lines (optional; older FieldConfig versions may not define them)
         if hasattr(f, "BLUE_START_LINE") and hasattr(f, "RED_START_LINE"):
             p1 = self._to_screen(f.BLUE_START_LINE[0][0], f.BLUE_START_LINE[0][1])

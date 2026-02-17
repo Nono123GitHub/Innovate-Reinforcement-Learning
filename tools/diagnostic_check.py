@@ -9,7 +9,16 @@ Run this BEFORE training to verify:
 5. Observations contain correct data
 6. Rewards are being applied
 """
+from pathlib import Path
+import sys
+
 import numpy as np
+
+# Ensure Dojo root is importable when running as: python tools/diagnostic_check.py
+DOJO_ROOT = Path(__file__).resolve().parent.parent
+if str(DOJO_ROOT) not in sys.path:
+    sys.path.insert(0, str(DOJO_ROOT))
+
 from src.engines.robotzoo_3_7 import make_decode_env
 from src.reward_shaping import DEFAULT_REWARD_WEIGHTS
 from src.decode_types import AILevel
@@ -54,7 +63,7 @@ test_actions = [
 for name, action in test_actions:
     obs, reward, term, trunc, info = env.step(action)
     shot_attempts = info.get('hero_shot_attempts', 0)
-    print(f"{name:20s} action[3]={action[3]:+.2f} → shots={shot_attempts}")
+    print(f"{name:20s} action[3]={action[3]:+.2f} -> shots={shot_attempts}")
 
 env.reset(seed=42)
 
@@ -84,15 +93,15 @@ for i in range(5):
     attempts = info.get('hero_shot_attempts', 0)
     illegal = info.get('hero_illegal_throws', 0)
     print(f"  Step {i+1}: reward={reward:+7.2f}, total={total_reward:+7.2f}, "
-          f"attempts={attempts}, illegal={illegal}, held={held_before}→{held_after}")
+          f"attempts={attempts}, illegal={illegal}, held={held_before}->{held_after}")
 
 expected_penalty = -10.0 * 5  # 5 dry fires at -10 each
 print(f"\nExpected total penalty: {expected_penalty:.1f}")
 print(f"Actual total reward:    {total_reward:.1f}")
 if abs(total_reward - expected_penalty) > 1.0:
-    print("⚠️  WARNING: Dry fire penalty NOT being applied correctly!")
+    print("WARNING: Dry fire penalty NOT being applied correctly!")
 else:
-    print("✅ Dry fire detection working")
+    print("PASS: Dry fire detection working")
 
 print("\n4. ILLEGAL THROW DETECTION CHECK")
 print("-" * 70)
@@ -127,9 +136,9 @@ print(f"  Illegal throws: {illegal}")
 print(f"  Shot attempts: {attempts}")
 
 if illegal > 0:
-    print("✅ Illegal throw detection working")
+    print("PASS: Illegal throw detection working")
 else:
-    print("⚠️  WARNING: Illegal throw NOT detected!")
+    print("WARNING: Illegal throw NOT detected!")
 
 print("\n5. REWARD NORMALIZATION CHECK")
 print("-" * 70)
@@ -175,10 +184,10 @@ print(f"\nRaw rewards: {rewards_raw}")
 print(f"Normalized:  {[f'{r:.3f}' for r in rewards_normalized]}")
 
 if max(rewards_normalized) < 0.1:
-    print("⚠️  WARNING: VecNormalize may be washing out reward signal!")
+    print("WARNING: VecNormalize may be washing out reward signal!")
     print("   All normalized rewards are very small")
 else:
-    print("✅ VecNormalize seems OK")
+    print("PASS: VecNormalize seems OK")
 
 vec_env.close()
 
@@ -204,9 +213,9 @@ print(f"Reward with 5 dry fires (no artifacts): {reward:.2f}")
 print(f"Expected: {-10.0 * 5:.2f}")
 
 if abs(reward - (-50.0)) > 5.0:
-    print("⚠️  WARNING: Reward function logic may be broken!")
+    print("WARNING: Reward function logic may be broken!")
 else:
-    print("✅ Reward function logic working")
+    print("PASS: Reward function logic working")
 
 print("\n" + "=" * 70)
 print("DIAGNOSTIC CHECK COMPLETE")

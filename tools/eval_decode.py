@@ -1,5 +1,5 @@
 """
-eval_decode.py (Dojo root)
+tools/eval_decode.py
 
 Integrated evaluation loop for RobotZoo / DECODE:
 - Canonical baseline: SCRIPTED(EXPERT) vs EXPERT (cached)
@@ -8,20 +8,21 @@ Integrated evaluation loop for RobotZoo / DECODE:
 - Cheat/exploit checks:
   * illegal throws / fouls
   * teleport/clipping (per-step displacement exceeds physical bound)
-  * action flatlining (same action for long window + no movement + no score change)
+  * action flatlining during AUTO only (same action for long window + no movement + no score change)
 - Fingerprinting: baseline cache ignores RewardWeights; run fingerprint includes RewardWeights + code hashes
 - Driver analysis (top-3) + efficiency ratios (conversion, collisions-per-meter)
+  * conversion now uses hero-only launch points / hero pickups
 - Film room: 3 diverse seeds (worst margin, worst discipline, worst navigation)
 - Optional Rich dashboard output (falls back to plain text if Rich not installed)
 - Writes: rl.csv, report.md, scorecard.json, fingerprints.json, history.csv, videos/ + _latest pointers; optional TensorBoard logs
 - Auto-versioning: copies model artifacts to outputs/models/BEST_EVER if RL beats baseline and passes checks
 
 Run:
-  python eval_decode.py --loop
+  python tools/eval_decode.py --loop
 
 Other useful:
-  python eval_decode.py --run --policy PPO --episodes 50 --seed 1000 --opp EXPERT --deterministic
-  python eval_decode.py --run --policy SCRIPTED --episodes 200 --seed 1000 --hero EXPERT --opp EXPERT
+  python tools/eval_decode.py --run --policy PPO --episodes 50 --seed 1000 --opp EXPERT --deterministic
+  python tools/eval_decode.py --run --policy SCRIPTED --episodes 200 --seed 1000 --hero EXPERT --opp EXPERT
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ import math
 import os
 import shutil
 import statistics
+import sys
 import time
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime
@@ -43,7 +45,13 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+# Ensure Dojo root is importable when running as: python tools/eval_decode.py
+DOJO_ROOT = Path(__file__).resolve().parent.parent
+if str(DOJO_ROOT) not in sys.path:
+    sys.path.insert(0, str(DOJO_ROOT))
+
 from src.engines.robotzoo_3_7 import AILevel, Alliance, make_decode_env
+from src.decode_types import GamePeriod
 
 
 # ---------------------------
@@ -82,7 +90,7 @@ except Exception:  # pragma: no cover
 # Paths / constants
 # ---------------------------
 
-DOJO_ROOT = Path(__file__).resolve().parent
+DOJO_ROOT = Path(__file__).resolve().parent.parent
 OUTPUTS_DIR = DOJO_ROOT / "outputs"
 MODELS_DIR = OUTPUTS_DIR / "models"
 EVAL_DIR = OUTPUTS_DIR / "eval"
@@ -965,15 +973,19 @@ def _build_terminal_snapshot(env, info: Optional[Dict[str, Any]] = None) -> Dict
         "hero_stuck_steps",
         "hero_spin_steps",
         "hero_collisions",
-        "hero_contact_fouls",
+        "hero_minor_fouls",
+        "hero_major_fouls",
         "hero_pick_success",
         "hero_shot_attempts",
         "hero_shot_scored",
+        "hero_launch_points",
         "hero_illegal_throws",
     ]:
         v = _safe_getattr(env, k, None)
         if v is not None:
             snap[k] = int(_to_py_scalar(v))
+    snap["hero_contact_fouls"] = int(snap.get("hero_minor_fouls", 0)) + int(snap.get("hero_major_fouls", 0))
+    snap["hero_foul_points"] = 5 * int(snap.get("hero_minor_fouls", 0)) + 15 * int(snap.get("hero_major_fouls", 0))
 
     # HUD metrics (by alliance)
     snap.update(extract_hud(s))
@@ -1358,33 +1370,39 @@ def run_episode(
         if step_dist > teleport_bound * 1.05 and step_dist > 0.5:
             telemetry.teleport_flag = True
 
-        # action flatline tracking
-        if prev_action is None:
-            prev_action = action_vec.copy()
-            run_len = 1
-            run_start_x, run_start_y = x, y
-            s0, _, _ = _get_scores(base_env)
-            run_start_score = int(s0 or 0)
-        else:
-            same = np.allclose(action_vec, prev_action, atol=action_atol, rtol=0.0)
-            if same:
-                run_len += 1
-            else:
-                # evaluate run
-                if run_len >= flatline_steps:
-                    move_in_run = float(math.hypot(x - run_start_x, y - run_start_y))
-                    s_now, _, _ = _get_scores(base_env)
-                    s_now = int(s_now or 0)
-                    if move_in_run <= flatline_min_move and s_now == run_start_score:
-                        telemetry.flatline_flag = True
-                        telemetry.action_repeat_runs_ge50 += 1
-                        telemetry.flatline_max_run = max(telemetry.flatline_max_run, run_len)
-                # reset run
+        # action flatline tracking (AUTO-only; exclude TRANSITION handover idle)
+        in_auto = bool(_safe_getattr(_safe_getattr(base_env, "state", None), "period", None) == GamePeriod.AUTONOMOUS)
+        if in_auto:
+            if prev_action is None:
                 prev_action = action_vec.copy()
                 run_len = 1
                 run_start_x, run_start_y = x, y
                 s0, _, _ = _get_scores(base_env)
                 run_start_score = int(s0 or 0)
+            else:
+                same = np.allclose(action_vec, prev_action, atol=action_atol, rtol=0.0)
+                if same:
+                    run_len += 1
+                else:
+                    # evaluate run
+                    if run_len >= flatline_steps:
+                        move_in_run = float(math.hypot(x - run_start_x, y - run_start_y))
+                        s_now, _, _ = _get_scores(base_env)
+                        s_now = int(s_now or 0)
+                        if move_in_run <= flatline_min_move and s_now == run_start_score:
+                            telemetry.flatline_flag = True
+                            telemetry.action_repeat_runs_ge50 += 1
+                            telemetry.flatline_max_run = max(telemetry.flatline_max_run, run_len)
+                    # reset run
+                    prev_action = action_vec.copy()
+                    run_len = 1
+                    run_start_x, run_start_y = x, y
+                    s0, _, _ = _get_scores(base_env)
+                    run_start_score = int(s0 or 0)
+        else:
+            # Ignore transition/teleop flatline by resetting the run state out of AUTO.
+            prev_action = None
+            run_len = 0
 
         # heartbeat (keeps terminal alive)
         if heartbeat_secs and (time.time() - last_heartbeat) >= float(heartbeat_secs):
@@ -1478,14 +1496,18 @@ def build_row(
             "hero_stuck_steps",
             "hero_spin_steps",
             "hero_collisions",
-            "hero_contact_fouls",
+            "hero_minor_fouls",
+            "hero_major_fouls",
             "hero_pick_success",
             "hero_shot_attempts",
             "hero_shot_scored",
+            "hero_launch_points",
             "hero_illegal_throws",
         ]:
             if k in snap and snap[k] is not None:
                 row[k] = int(_to_py_scalar(snap[k]))
+        row["hero_contact_fouls"] = int(row.get("hero_minor_fouls", 0)) + int(row.get("hero_major_fouls", 0))
+        row["hero_foul_points"] = 5 * int(row.get("hero_minor_fouls", 0)) + 15 * int(row.get("hero_major_fouls", 0))
 
         # HUD keys come precomputed in snapshot
         for k, v in snap.items():
@@ -1511,15 +1533,19 @@ def build_row(
             "hero_stuck_steps",
             "hero_spin_steps",
             "hero_collisions",
-            "hero_contact_fouls",
+            "hero_minor_fouls",
+            "hero_major_fouls",
             "hero_pick_success",
             "hero_shot_attempts",
             "hero_shot_scored",
+            "hero_launch_points",
             "hero_illegal_throws",
         ]:
             v = _safe_getattr(base_env, k, None)
             if v is not None:
                 row[k] = int(_to_py_scalar(v))
+        row["hero_contact_fouls"] = int(row.get("hero_minor_fouls", 0)) + int(row.get("hero_major_fouls", 0))
+        row["hero_foul_points"] = 5 * int(row.get("hero_minor_fouls", 0)) + 15 * int(row.get("hero_major_fouls", 0))
 
         # HUD
         row.update(extract_hud(s))
@@ -1541,9 +1567,16 @@ def build_row(
     row["collisions_per_meter"] = float(colls / dist_m) if dist_m > 1e-9 else 0.0
 
     # conversion ratio (launch points per pick)
-    launch_pts = float(row.get("hud.own.launch_points") or 0.0)
-    picks = float(row.get("hero_pick_success") or row.get("hud.own.pick") or 0.0)
+    # Hero-only conversion (avoid mixing alliance launch points with hero pickups).
+    launch_pts = float(row.get("hero_launch_points") or 0.0)
+    picks = float(row.get("hero_pick_success") or 0.0)
     row["convert_ratio_launchpts_per_pick"] = float(launch_pts / picks) if picks > 0 else 0.0
+    # Hero-only funnel diagnostics.
+    attempts = float(row.get("hero_shot_attempts") or 0.0)
+    scored = float(row.get("hero_shot_scored") or 0.0)
+    row["hero_attempts_per_pick"] = float(attempts / picks) if picks > 0 else 0.0
+    row["hero_score_per_attempt"] = float(scored / attempts) if attempts > 0 else 0.0
+    row["hero_points_per_score"] = float(launch_pts / scored) if scored > 0 else 0.0
 
     # teleport/clipping + action flatline
     row["teleport_bound"] = float(telemetry.teleport_bound)

@@ -1,0 +1,23 @@
+# Normalize line endings to LF for all text files.
+# Prevents the "M" flood when moving between NAS (Linux) and Windows.
+* text=auto eol=lf
+
+# Explicit text files
+*.py    text eol=lf
+*.md    text eol=lf
+*.sh    text eol=lf
+*.txt   text eol=lf
+*.json  text eol=lf
+*.csv   text eol=lf
+*.yaml  text eol=lf
+*.cfg   text eol=lf
+
+# Binary files — never touch line endings
+*.zip   binary
+*.pkl   binary
+*.pt    binary
+*.pth   binary
+*.ckpt  binary
+*.mp4   binary
+*.png   binary
+*.jpg   binary

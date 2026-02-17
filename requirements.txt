@@ -1,11 +1,16 @@
 numpy>=1.24.0
 gymnasium>=0.29.0
-pygame>=2.5.0
+pygame-ce>=2.5.0
 stable-baselines3>=2.2.0
-torch>=2.0.0
 tensorboard>=2.0.0
 matplotlib>=3.7.0
 rich>=13.0.0
 imageio>=2.30.0
 imageio-ffmpeg>=0.4.9
 moviepy>=2.0.0
+
+# PyTorch: install separately with CUDA support (see docs/SETUP.md)
+# CPU-only fallback (slow training):
+#   pip install torch>=2.0.0
+# CUDA 12.6 (recommended - what this project uses):
+#   pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu126

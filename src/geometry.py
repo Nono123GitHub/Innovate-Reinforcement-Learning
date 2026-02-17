@@ -77,7 +77,7 @@ def point_in_triangle(p: Point, a: Point, b: Point, c: Point) -> bool:
     
     Args:
         p: Point to test
-        a, b, c: Triangle vertices
+        a, b, c: Triangle vertices...
         
     Returns:
         True if point is inside or on boundary of triangle

@@ -16,6 +16,7 @@ ENV/
 *.ipynb
 
 # Training outputs
+outputs/
 outputs/models/*.zip
 outputs/models/*.pkl
 outputs/logs/
@@ -43,6 +44,7 @@ outputs/eval/*/videos/
 Thumbs.db
 
 # Temporary / backup artefacts
+Backups/
 *.tmp
 *.log
 *.bak

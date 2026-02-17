@@ -30,9 +30,9 @@ class FieldConfig:
     BLUE_BASE_X: Tuple[float, float] = (96.0, 114.0)
     BLUE_BASE_Y: Tuple[float, float] = (24.0, 42.0)
 
-    # LOADING ZONES
-    RED_LOADING_RECT: Tuple[float, float, float, float] = (0.0, 0.0, 24.0, 24.0)
-    BLUE_LOADING_RECT: Tuple[float, float, float, float] = (120.0, 0.0, 24.0, 24.0)
+    # LOADING ZONES (each on its own alliance's side of the field)
+    RED_LOADING_RECT: Tuple[float, float, float, float] = (120.0, 0.0, 24.0, 24.0)
+    BLUE_LOADING_RECT: Tuple[float, float, float, float] = (0.0, 0.0, 24.0, 24.0)
 
     # DEPOT
     BLUE_DEPOT_RECT: Tuple[float, float, float, float] = (0.0, 120.0, 24.0, 24.0)
@@ -61,15 +61,14 @@ class FieldConfig:
     # Red gate is on the right wall; zone extends into the field to the left from the inner edge.
     RED_GATE_ZONE_RECT: Tuple[float, float, float, float] = (136.0 - 2.75, 72.0 - 5.0, 2.75, 10.0)
 
-    # Secret Tunnel Zone geometry (Arena spec): ~46.5" long × ~6.125" wide.
-    # In this simplified field model we represent each Secret Tunnel as a wall-adjacent rectangle
-    # above the Loading Zone and below the Gate.
-    SECRET_TUNNEL_WIDTH: float = 6.125
-    SECRET_TUNNEL_LENGTH: float = 46.5
-    # Red secret tunnel is adjacent to the BLUE gate (left wall)
-    RED_SECRET_TUNNEL_RECT: Tuple[float, float, float, float] = (0.0, 24.0, 6.125, 46.5)
-    # Blue secret tunnel is adjacent to the RED gate (right wall)
-    BLUE_SECRET_TUNNEL_RECT: Tuple[float, float, float, float] = (144.0 - 6.125, 24.0, 6.125, 46.5)
+    # Secret Tunnel Zone: strip between bottom of ramp (y=72) and top of loading
+    # zone (y=24), same width as the ramp (8"), on each alliance's own side.
+    SECRET_TUNNEL_WIDTH: float = 8.0
+    SECRET_TUNNEL_LENGTH: float = 48.0
+    # Red secret tunnel is on the right side (RED's side), below RED ramp
+    RED_SECRET_TUNNEL_RECT: Tuple[float, float, float, float] = (136.0, 24.0, 8.0, 48.0)
+    # Blue secret tunnel is on the left side (BLUE's side), below BLUE ramp
+    BLUE_SECRET_TUNNEL_RECT: Tuple[float, float, float, float] = (0.0, 24.0, 8.0, 48.0)
 
     # Alliance areas
     ALLIANCE_AREA_WIDTH: float = 32.5
@@ -379,6 +378,10 @@ class GameState:
     auto_diag_spin_steps_blue: int = 0
     auto_diag_illegal_throws_red: int = 0
     auto_diag_illegal_throws_blue: int = 0
+
+    # Blocked opponent pre-staged pickup attempts (hard-masked, G402.B)
+    blocked_prestaged_pickup_hero: int = 0
+    blocked_prestaged_pickup_team: int = 0
 
     def __post_init__(self):
         if self.artifacts is None:

@@ -70,7 +70,7 @@ def make_decode_vec_env(
 ):
     """Factory for SB3 VecEnv + optional VecNormalize.
 
-    action_masking: If True, prevent shooting when artifacts_held=0 (anti-spam).
+    action_masking: If True, block launch unless shot-ready (ammo + legal zone + range + aim).
     """
     try:
         from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize

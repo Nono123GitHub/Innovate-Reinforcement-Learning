@@ -77,7 +77,7 @@ TRAINING_CONFIG = {
 
     # --- PPO / GPU Config ---
     "learning_rate": 3e-4,
-    "ent_coef": 0.01,          
+    "ent_coef": 0.02,          
     "batch_size": 1024,        # Optimized for GPU throughput
     "n_steps": 2048,           # Steps per update (required for GPU efficiency)
     "n_epochs": 10,            # PPO epochs
@@ -126,13 +126,13 @@ def train_ppo(
     print(f"Batch Size:    {TRAINING_CONFIG['batch_size']}")
     print(f"Norm Reward:   {TRAINING_CONFIG['norm_reward']}")
     print(f"NPC Policy:    simple_scripted_policy (ENABLED)")
-    print(f"Action Mask:   ENABLED (prevents launch when empty)")
+    print(f"Action Mask:   ENABLED (block launch unless shot-ready: ammo + legal zone + range + aim)")
     print("=" * 60)
 
     # --- Base VecEnv (no VecNormalize yet) ---
     # CRITICAL: npc_policy_fn MUST be set to simple_scripted_policy
     # Without this, NPCs don't move during training!
-    # ACTION MASKING ENABLED: Prevents shooting when artifacts_held=0
+    # ACTION MASKING ENABLED: Blocks launch unless shot-ready (ammo + legal zone + range + aim)
     base_venv = make_decode_vec_env(
         n_envs=n_envs,
         seed=seed,
@@ -149,7 +149,7 @@ def train_ppo(
         norm_obs=TRAINING_CONFIG["norm_obs"],
         norm_reward=TRAINING_CONFIG["norm_reward"],
         clip_obs=TRAINING_CONFIG["clip_obs"],
-        action_masking=True,          # ENABLED: Prevent launch spam when empty
+        action_masking=True,          # ENABLED: Block launch unless shot-ready (ammo + zone + range + aim)
     )
 
     # --- VecNormalize (load if resuming) ---
@@ -183,7 +183,7 @@ def train_ppo(
     model_path = MODEL_SAVE_PATH + ".zip"
     if resume and os.path.exists(model_path):
         print(f"[TRAIN] Resuming from: {model_path}")
-        model = PPO.load(model_path, env=env, device="cuda")
+        model = PPO.load(model_path, env=env, device="auto")
         model.verbose = 0
         model.tensorboard_log = OUT_LOGS
         reset_num_timesteps = False
@@ -204,7 +204,7 @@ def train_ppo(
             gae_lambda=TRAINING_CONFIG["gae_lambda"],
             clip_range=TRAINING_CONFIG["clip_range"],
             tensorboard_log=OUT_LOGS,
-            device="cuda",
+            device="auto",
         )
 
         reset_num_timesteps = True

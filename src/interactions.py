@@ -19,14 +19,29 @@ from src import fouls
 from src.decode_types import Alliance, GamePeriod, Artifact, Robot, GameState, Config
 
 
-def move_artifact_to_loading_zone(state: GameState, cfg: Config, np_random: Any, artifact: Artifact, target_alliance: Alliance) -> None:
-    """Move an artifact to a loading zone after overflow or gate push."""
-    if target_alliance == Alliance.RED:
-        artifact.x = float(np_random.uniform(4.0, 20.0))
-        artifact.y = float(np_random.uniform(4.0, 20.0))
+def move_artifact_to_tunnel(state: GameState, cfg: Config, np_random: Any, artifact: Artifact, scoring_alliance: Alliance) -> None:
+    """Move an artifact to the tunnel + loading zone area on the scoring alliance's side.
+
+    Balls coming off a ramp land randomly in the combined area covering the
+    loading zone (y=0-24) and the secret tunnel strip (y=24-72) on the same
+    side as the alliance's ramp.  ``scoring_alliance`` is the alliance whose
+    ramp the ball came off of.
+    """
+    art_rad = cfg.physics.ARTIFACT_DIAMETER / 2.0
+    if scoring_alliance == Alliance.RED:
+        # RED side (right): loading zone (120,0,24,24) + tunnel (136,24,8,48)
+        rx, ry, rw, rh = cfg.field.RED_LOADING_RECT
     else:
-        artifact.x = float(np_random.uniform(124.0, 140.0))
-        artifact.y = float(np_random.uniform(4.0, 20.0))
+        # BLUE side (left): loading zone (0,0,24,24) + tunnel (0,24,8,48)
+        rx, ry, rw, rh = cfg.field.BLUE_LOADING_RECT
+
+    # Combined zone spans from bottom of loading zone (ry) to top of tunnel (y=72)
+    tunnel_rect = cfg.field.RED_SECRET_TUNNEL_RECT if scoring_alliance == Alliance.RED else cfg.field.BLUE_SECRET_TUNNEL_RECT
+    _, _, _, th = tunnel_rect
+    total_height = rh + th  # loading zone height + tunnel height = 72
+
+    artifact.x = float(np_random.uniform(rx + art_rad, rx + rw - art_rad))
+    artifact.y = float(np_random.uniform(ry + art_rad, ry + total_height - art_rad))
 
     artifact.classified = False
     artifact.overflow = False
@@ -100,7 +115,10 @@ def apply_interactions(
         "hero_pick_success": 0,
         "hero_shot_attempts": 0,
         "hero_shot_scored": 0,
+        "hero_launch_points": 0,
         "hero_illegal_throws": 0,
+        "hero_minor_fouls": 0,
+        "hero_major_fouls": 0,
     }
 
     robot: Robot = state.robots[robot_idx]
@@ -132,14 +150,17 @@ def apply_interactions(
                 continue
 
             if math.hypot(float(artifact.x) - float(robot.x), float(artifact.y) - float(robot.y)) < cfg.physics.PICKUP_RANGE:
-                # G402.B (pickup-only): picking up an opponent pre-staged artifact during AUTO is a MAJOR FOUL.
+                # G402.B hard mask: block pickup of opponent pre-staged artifacts during AUTO.
+                # Same philosophy as dry-fire / illegal-throw masking — the environment
+                # enforces the rule so the agent cannot commit this foul.
                 if state.period == GamePeriod.AUTONOMOUS and getattr(artifact, "pre_staged", False) and getattr(artifact, "side", robot.alliance) != robot.alliance:
-                    fouls.record_auto_prestaged_pickup_foul(
-                        state=state,
-                        robot=robot,
-                        robot_idx=robot_idx,
-                        controlled_robot_idx=controlled_robot_idx,
-                    )
+                    hero = state.robots[controlled_robot_idx]
+                    if robot_idx == controlled_robot_idx:
+                        state.blocked_prestaged_pickup_hero += 1
+                    elif robot.alliance == hero.alliance:
+                        state.blocked_prestaged_pickup_team += 1
+                    # Opponent robots also blocked silently.
+                    continue
 
                 artifact.pre_staged = False
                 robot.artifacts_held.append(artifact)
@@ -226,6 +247,8 @@ def apply_interactions(
             else:
                 state.blue_major_fouls += 1
                 state.red_rp_bonus_events += 1
+            if robot_idx == controlled_robot_idx:
+                inc["hero_major_fouls"] += 1
 
             # Do NOT score this artifact. Drop it back onto the field just in front of the target goal.
             gx, gy = goal_choice[1]
@@ -265,6 +288,11 @@ def apply_interactions(
                     controlled_robot_idx=controlled_robot_idx,
                     scored_like_goal=bool(would_score_any_goal),
                 )
+                if robot_idx == controlled_robot_idx:
+                    if would_score_any_goal:
+                        inc["hero_major_fouls"] += 1
+                    else:
+                        inc["hero_minor_fouls"] += 1
 
             if scored_in_own_goal:
                 # Count as a scored shot for metrics regardless of legality.
@@ -283,19 +311,23 @@ def apply_interactions(
                     art.classified = True
                     art.overflow = False
                     ramp.artifacts.append(art)
+                    if robot_idx == controlled_robot_idx:
+                        inc["hero_launch_points"] += int(cfg.scoring.CLASSIFIED_POINTS)
                     if is_red:
                         state.red_classified_count += 1
                     else:
                         state.blue_classified_count += 1
                 else:
-                    # Overflow: send through the "tunnel" to opponent loading zone
+                    # Overflow: balls come off the ramp into tunnel/loading zone on own side
                     art.classified = False
                     art.overflow = True
+                    if robot_idx == controlled_robot_idx:
+                        inc["hero_launch_points"] += int(cfg.scoring.OVERFLOW_POINTS)
                     if is_red:
                         state.red_overflow_count += 1
                     else:
                         state.blue_overflow_count += 1
-                    move_artifact_to_loading_zone(state, cfg, np_random, art, opp_alliance)
+                    move_artifact_to_tunnel(state, cfg, np_random, art, robot.alliance)
             else:
                 # Miss: it still leaves the robot (a throw). Place it on the field in front of the robot.
                 art.classified = False
@@ -324,6 +356,8 @@ def apply_interactions(
                         state=state,
                         offender_alliance=robot.alliance,
                     )
+                    if robot_idx == controlled_robot_idx:
+                        inc["hero_major_fouls"] += 1
 
                 # Ensure it doesn't remain inside ramps (hard constraint safety net)
                 if _in_rect(nx, ny, cfg.field.BLUE_RAMP_RECT):
@@ -358,6 +392,8 @@ def apply_interactions(
             else:
                 state.blue_major_fouls += 1
                 state.red_rp_bonus_events += 1
+            if robot_idx == controlled_robot_idx:
+                inc["hero_major_fouls"] += 1
         # Legal push only if within the exact gate zone rectangle (2.75" × 10").
         elif _in_rect(float(robot.x), float(robot.y), our_gate_zone):
             if our_gate.cooldown_remaining <= 0 and our_gate.is_closed:
@@ -365,7 +401,7 @@ def apply_interactions(
                 our_gate.cooldown_remaining = cfg.scoring.GATE_COOLDOWN
                 for art in our_ramp.artifacts:
                     art.classified = False
-                    move_artifact_to_loading_zone(state, cfg, np_random, art, opp_alliance)
+                    move_artifact_to_tunnel(state, cfg, np_random, art, robot.alliance)
                 our_ramp.artifacts.clear()
 
     return inc

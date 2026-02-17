@@ -1,14 +1,12 @@
 """
-eval_common.py - Common evaluation utilities
+tools/eval_common.py - Common evaluation utilities
 
-This module re-exports all evaluation functions, classes, and constants
-from eval_decode.py to provide a stable import interface for evaluation
-scripts like evaluate.py.
-
-This is the single dependency for standalone evaluation scripts.
+Re-exports all evaluation functions, classes, and constants
+from tools/eval_decode.py to provide a stable import interface
+for scripts like evaluate.py.
 """
 
-from eval_decode import (
+from .eval_decode import (
     # Constants
     BASELINE_LATEST_CSV,
     BASELINE_LATEST_META,

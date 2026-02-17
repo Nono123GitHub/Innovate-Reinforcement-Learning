@@ -65,9 +65,12 @@ class EpisodeState:
     hero_spin_steps: int = 0
     hero_collisions: int = 0
     hero_contact_fouls: int = 0
+    hero_minor_fouls: int = 0
+    hero_major_fouls: int = 0
     hero_pick_success: int = 0
     hero_shot_attempts: int = 0
     hero_shot_scored: int = 0
+    hero_launch_points: int = 0
     hero_illegal_throws: int = 0
 
     # Previous counters for reward deltas (set by DecodeEnv._init_prev_hero_counters())
@@ -78,7 +81,9 @@ class EpisodeState:
     _prev_hero_pick_success: float = 0.0
     _prev_hero_shot_attempts: float = 0.0
     _prev_hero_shot_scored: float = 0.0
+    _prev_hero_launch_points: float = 0.0
     _prev_hero_illegal_throws: float = 0.0
+    _prev_auto_contact_fouls: float = 0.0
     _prev_leave_earned: bool = False
 
     # Movement shaping + AUTO diagnostics state
@@ -108,9 +113,12 @@ class EpisodeState:
         self.hero_spin_steps = 0
         self.hero_collisions = 0
         self.hero_contact_fouls = 0
+        self.hero_minor_fouls = 0
+        self.hero_major_fouls = 0
         self.hero_pick_success = 0
         self.hero_shot_attempts = 0
         self.hero_shot_scored = 0
+        self.hero_launch_points = 0
         self.hero_illegal_throws = 0
         self._prev_leave_earned = False
 
@@ -266,9 +274,9 @@ class DecodeEnv(gym.Env):
             if robot.started_on_launch_line and (not self._robot_overlaps_launch_line(robot)):
                 robot.leave_earned = True
 
-    def _move_artifact_to_loading_zone(self, artifact: Artifact, target_alliance: Alliance) -> None:
-        """Move an artifact to a loading zone (after overflow or gate push)."""
-        interactions.move_artifact_to_loading_zone(self.state, self.cfg, self.np_random, artifact, target_alliance)
+    def _move_artifact_to_tunnel(self, artifact: Artifact, scoring_alliance: Alliance) -> None:
+        """Move an artifact to the tunnel + loading zone on the scoring alliance's side."""
+        interactions.move_artifact_to_tunnel(self.state, self.cfg, self.np_random, artifact, scoring_alliance)
 
     def _init_prev_hero_counters(self) -> None:
             """Initialize per-episode 'previous' hero counters used for reward deltas."""
@@ -280,7 +288,9 @@ class DecodeEnv(gym.Env):
             self._prev_hero_pick_success = 0.0
             self._prev_hero_shot_attempts = 0.0
             self._prev_hero_shot_scored = 0.0
+            self._prev_hero_launch_points = 0.0
             self._prev_hero_illegal_throws = 0.0
+            self._prev_auto_contact_fouls = 0.0
             self._last_red_score = 0
             self._last_blue_score = 0
             self._prev_leave_earned = False
@@ -398,7 +408,7 @@ class DecodeEnv(gym.Env):
                     self.hero_collisions += hero_col_inc
             # AUTO contact fouls (only when opposing alliances collide during AUTO)
             if new_auto_contact is not None and r1.alliance != r2.alliance:
-                self.hero_contact_fouls += fouls.handle_auto_contact_foul_pair(
+                hero_auto_minor_inc = fouls.handle_auto_contact_foul_pair(
                     state=self.state,
                     cfg=cfg,
                     r1=r1,
@@ -409,6 +419,9 @@ class DecodeEnv(gym.Env):
                     active_pairs=self._auto_contact_active_pairs,
                     controlled_robot_idx=self.controlled_robot_idx,
                 )
+                if hero_auto_minor_inc:
+                    self.hero_contact_fouls += hero_auto_minor_inc
+                    self.hero_minor_fouls += hero_auto_minor_inc
 
             # TELEOP robot interaction rules (G420–G427 simplified): protected zones + pinning.
             if new_ri_pairs is not None and r1.alliance != r2.alliance:
@@ -555,7 +568,10 @@ class DecodeEnv(gym.Env):
         self.hero_pick_success += int(inc.get("hero_pick_success", 0))
         self.hero_shot_attempts += int(inc.get("hero_shot_attempts", 0))
         self.hero_shot_scored += int(inc.get("hero_shot_scored", 0))
+        self.hero_launch_points += int(inc.get("hero_launch_points", 0))
         self.hero_illegal_throws += int(inc.get("hero_illegal_throws", 0))
+        self.hero_minor_fouls += int(inc.get("hero_minor_fouls", 0))
+        self.hero_major_fouls += int(inc.get("hero_major_fouls", 0))
 
 
     def _assess_auto_pattern_end_of_auto(self):
