@@ -7,14 +7,15 @@ DO NOT use train_decode.py - it has been deprecated due to bugs.
 Key configuration (aligned with RewardWeights V5):
 - NPC policy ALWAYS enabled (simple_scripted_policy)
 - VecNormalize: norm_reward=True (normalizes V5 rewards 20-100 → stable [-1,1])
-- Consistent batch_size (256)
+- Increased batch_size (1024) as running on GPU
 - Explicit AI level configuration
 - Uses DEFAULT_REWARD_WEIGHTS from reward_shaping.py (single source of truth)
-- Entropy coefficient: 0.001 (low to prevent random launch spam)
+- Entropy coefficient: 0.01 (low to prevent random launch spam)
 """
 import os
 import argparse
 from typing import Optional
+import torch
 
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import VecCheckNan, VecNormalize
@@ -65,18 +66,25 @@ VECNORM_SAVE_PATH = os.path.join(OUT_MODELS, "vec_normalize.pkl")     # -> vec_n
 # ============================================================
 # Training Configuration (STANDARDIZED)
 # ============================================================
-# These settings are now FIXED to prevent inconsistencies:
-TRAINING_CONFIG = {
-    "n_envs": 1,
-    "norm_obs": True,
-    "norm_reward": True,       # V5 rewards (20-100 range) normalized to [-1, 1] for PPO stability
-    "clip_obs": 10.0,
-    "learning_rate": 3e-4,     # INCREASED for faster learning
-    "ent_coef": 0.01,          # INCREASED 10× - force exploration to escape spam local minimum
-    "batch_size": 256,         # FIXED: Consistent batch size
-    "rl_auto_only": True,      # Train only on AUTO + TRANSITION periods
-}
 
+TRAINING_CONFIG = {
+    # --- Environment Config ---
+    "n_envs": 1,               # Overridden by command line / main.py
+    "norm_obs": True,
+    "norm_reward": True,       # V5 rewards (20-100 range) normalized to [-1, 1]
+    "clip_obs": 10.0,
+    "rl_auto_only": True,      # Train only on AUTO + TRANSITION periods
+
+    # --- PPO / GPU Config ---
+    "learning_rate": 3e-4,
+    "ent_coef": 0.01,          
+    "batch_size": 1024,        # Optimized for GPU throughput
+    "n_steps": 2048,           # Steps per update (required for GPU efficiency)
+    "n_epochs": 10,            # PPO epochs
+    "gamma": 0.99,             # Discount factor
+    "gae_lambda": 0.95,        # GAE smoothing
+    "clip_range": 0.2,         # PPO Clip
+}
 
 def build_reward_weights() -> RewardWeights:
     """Return reward weights from the single source of truth."""
@@ -118,11 +126,13 @@ def train_ppo(
     print(f"Batch Size:    {TRAINING_CONFIG['batch_size']}")
     print(f"Norm Reward:   {TRAINING_CONFIG['norm_reward']}")
     print(f"NPC Policy:    simple_scripted_policy (ENABLED)")
+    print(f"Action Mask:   ENABLED (prevents launch when empty)")
     print("=" * 60)
 
     # --- Base VecEnv (no VecNormalize yet) ---
     # CRITICAL: npc_policy_fn MUST be set to simple_scripted_policy
     # Without this, NPCs don't move during training!
+    # ACTION MASKING ENABLED: Prevents shooting when artifacts_held=0
     base_venv = make_decode_vec_env(
         n_envs=n_envs,
         seed=seed,
@@ -135,10 +145,11 @@ def train_ppo(
         opp_level=opp_level,
         controlled_robot_idx=0,
 
-        vecnormalize=True,            # we handle VecNormalize explicitly below
+        vecnormalize=False,           # we handle VecNormalize explicitly below
         norm_obs=TRAINING_CONFIG["norm_obs"],
         norm_reward=TRAINING_CONFIG["norm_reward"],
         clip_obs=TRAINING_CONFIG["clip_obs"],
+        action_masking=True,          # ENABLED: Prevent launch spam when empty
     )
 
     # --- VecNormalize (load if resuming) ---
@@ -164,11 +175,16 @@ def train_ppo(
     # Wrap with NaN checker for training safety
     env = VecCheckNan(vec_env, raise_exception=True)
 
+    # PYTORCH 2.0+ SPEED OPTIMIZATION: enable TF32 on Ampere+ GPUs (free ~15-30% speedup)
+    if torch.cuda.is_available():
+        torch.set_float32_matmul_precision("high")
+
     # --- Model (resume or fresh) ---
     model_path = MODEL_SAVE_PATH + ".zip"
     if resume and os.path.exists(model_path):
         print(f"[TRAIN] Resuming from: {model_path}")
-        model = PPO.load(model_path, env=env, device="auto")
+        model = PPO.load(model_path, env=env, device="cuda")
+        model.verbose = 0
         model.tensorboard_log = OUT_LOGS
         reset_num_timesteps = False
     else:
@@ -178,12 +194,19 @@ def train_ppo(
         model = PPO(
             "MlpPolicy",
             env,
-            verbose=1,
+            verbose=0,
             learning_rate=TRAINING_CONFIG["learning_rate"],
             ent_coef=TRAINING_CONFIG["ent_coef"],
             batch_size=TRAINING_CONFIG["batch_size"],
+            n_steps=TRAINING_CONFIG["n_steps"],
+            n_epochs=TRAINING_CONFIG["n_epochs"],
+            gamma=TRAINING_CONFIG["gamma"],
+            gae_lambda=TRAINING_CONFIG["gae_lambda"],
+            clip_range=TRAINING_CONFIG["clip_range"],
             tensorboard_log=OUT_LOGS,
+            device="cuda",
         )
+
         reset_num_timesteps = True
 
     # --- Training ---
@@ -194,7 +217,7 @@ def train_ppo(
         model.learn(
             total_timesteps=int(timesteps),
             callback=callback,
-            log_interval=1,
+            log_interval=10,
             reset_num_timesteps=reset_num_timesteps,
         )
     except KeyboardInterrupt:

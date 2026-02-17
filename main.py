@@ -119,10 +119,6 @@ def main() -> None:
             except ImportError:
                 pass
 
-        # Resume option
-        resume_in = input("Resume from last checkpoint? (y/N): ").strip().lower()
-        resume = resume_in in ("y", "yes", "1", "true")
-
         # Timesteps
         try:
             steps_input = input("Enter training timesteps (default 200000): ").strip()
@@ -130,6 +126,12 @@ def main() -> None:
         except ValueError:
             print("Invalid number. Using default 200,000.")
             steps = 200000
+        
+        # NEW: Ask for parallel environments (Default to 7 for your 8 cores)
+        env_input = input("Enter Parallel Envs (default 7): ").strip()
+        n_envs = int(env_input) if env_input.isdigit() else 7
+
+        resume = input("Resume from last checkpoint? (y/n, default n): ").lower() == 'y'
 
         # Opponent level
         print("\nOpponent AI Level:")
@@ -163,6 +165,7 @@ def main() -> None:
                 teammate_level=AILevel.SMART,
                 opp_level=opp_level,
                 reward_w=reward_weights,
+                n_envs=n_envs,
             )
             
         except ImportError as e:

@@ -119,7 +119,7 @@ EPISODE_FIELDS = set(EpisodeState.__dataclass_fields__.keys())
 
 class DecodeEnv(gym.Env):
     
-    metadata = {"render_modes": ["human"], "render_fps": 20}
+    metadata = {"render_modes": ["human", "rgb_array"], "render_fps": 20}
 
     def __getattr__(self, name: str):
         ep = self.__dict__.get("_episode")
@@ -164,8 +164,8 @@ class DecodeEnv(gym.Env):
         self.controlled_robot_idx = 0 
 
         self.observation_space = spaces.Box(
-            low=np.array([-200.0]*21, dtype=np.float32),
-            high=np.array([200.0]*21, dtype=np.float32),
+            low=np.array([-200.0]*28, dtype=np.float32),
+            high=np.array([200.0]*28, dtype=np.float32),
             dtype=np.float32,
         )
 
@@ -590,8 +590,8 @@ class DecodeEnv(gym.Env):
 # ------------------------------
 
     def render(self):
-        """Render (human mode) via src.pygame_renderer.PygameRenderer."""
-        if self.render_mode != "human":
+        """Render via src.pygame_renderer.PygameRenderer (human or rgb_array)."""
+        if self.render_mode not in ("human", "rgb_array"):
             return None
         if getattr(self, "_renderer", None) is None:
             from src.pygame_renderer import PygameRenderer

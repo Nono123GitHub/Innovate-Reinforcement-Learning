@@ -28,8 +28,11 @@ from pathlib import Path
 from typing import List, Tuple
 
 
-DEFAULT_DOJO_ROOT = r"\\Syno44CDT\56AD\Noah\RL\abu experiments\Dojo"
-DEFAULT_MODELS_DIR = r"\\Syno44CDT\56AD\Noah\RL\abu experiments\Dojo\outputs\models"
+# Auto-detect: script lives at <dojo_root>/tools/Nuke_cache.py
+_SCRIPT_DIR = Path(__file__).resolve().parent          # .../tools
+_AUTO_ROOT  = _SCRIPT_DIR.parent                       # .../Dojo
+DEFAULT_DOJO_ROOT   = str(_AUTO_ROOT)
+DEFAULT_MODELS_DIR  = str(_AUTO_ROOT / "outputs" / "models")
 
 
 def _norm_abs(p: Path) -> str:

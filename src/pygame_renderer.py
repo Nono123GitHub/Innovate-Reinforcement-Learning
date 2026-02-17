@@ -121,6 +121,9 @@ class PygameRenderer:
         self._static_bg_key = None
         self._static_bg_dirty = True
 
+        # --- Reusable SRCALPHA surface for FOV cone (avoid per-frame alloc) ---
+        self._cone_surf = None
+
 
     def __getattr__(self, name: str) -> Any:
         # Delegate unknown attributes to the env (state, cfg, ai_levels, etc.)
@@ -391,7 +394,15 @@ class PygameRenderer:
 
         # Init Pygame on first render call
         if self.screen is None:
-            pygame.init()
+            # Only init the subsystems we actually need (display + font).
+            # pygame.init() starts audio, joystick, etc. which is unnecessary
+            # and makes teardown/re-init fragile (segfaults in surfarray).
+            if not pygame.get_init():
+                pygame.init()
+            elif not pygame.display.get_init():
+                pygame.display.init()
+            if not pygame.font.get_init():
+                pygame.font.init()
             # In rgb_array mode, render to an offscreen surface (no OS window).
             if not is_rgb:
                 pygame.display.set_caption("DECODE FTC 2025-2026 (PyGame)")
@@ -1107,9 +1118,11 @@ class PygameRenderer:
             s_tip = self._to_screen(*p_tip)
             s_left = self._to_screen(*p_left)
             s_right = self._to_screen(*p_right)
-            cone_surf = pygame.Surface((self.window_width, self.window_height), pygame.SRCALPHA)
-            pygame.draw.polygon(cone_surf, (255, 255, 0, 40), [s_tip, s_left, s_right])
-            self.screen.blit(cone_surf, (0, 0))
+            if self._cone_surf is None:
+                self._cone_surf = pygame.Surface((self.window_width, self.window_height), pygame.SRCALPHA)
+            self._cone_surf.fill((0, 0, 0, 0))
+            pygame.draw.polygon(self._cone_surf, (255, 255, 0, 40), [s_tip, s_left, s_right])
+            self.screen.blit(self._cone_surf, (0, 0))
 
             # AIM line (gold)
             s_aim = self._to_screen(aim_x, aim_y)
@@ -1147,8 +1160,17 @@ class PygameRenderer:
 
     def close(self):
         if self.screen is not None:
-            pygame.quit()
             self.screen = None
+            self._cone_surf = None
+            self._static_bg = None
+            # Only quit the display module, not ALL of pygame.
+            # pygame.quit() tears down every subsystem (font, mixer, etc.)
+            # and a subsequent pygame.init() in the same process can segfault
+            # in surfarray — this was crashing multi-video recording.
+            try:
+                pygame.display.quit()
+            except Exception:
+                pass
 
 # ============================================================
 # SCRIPTED AI POLICY 

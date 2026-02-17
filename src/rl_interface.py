@@ -8,15 +8,55 @@ import numpy as np
 from src.decode_types import Alliance, ArtifactColor, GamePeriod
 
 
+def _normalize_angle(a: float) -> float:
+    """Normalize angle to [-pi, pi]."""
+    while a > math.pi:
+        a -= 2 * math.pi
+    while a < -math.pi:
+        a += 2 * math.pi
+    return a
+
+
 def get_obs(env) -> np.ndarray:
-    """Exact move-out of DecodeEnv._get_obs from robotzoo_3_7 (no behavior changes)."""
+    """
+    Build 28-element observation vector for RL agent.
+
+    Indices 0-20: original features (unchanged).
+    Indices 21-27: new features added to unblock scoring chain.
+
+    [0]  robot.x
+    [1]  robot.y
+    [2]  robot.angle
+    [3]  artifacts_held count          (ActionMaskWrapper reads this)
+    [4]  nearest_artifact_x
+    [5]  nearest_artifact_y
+    [6]  goal_x
+    [7]  goal_y
+    [8]  ramp_count
+    [9]  time_elapsed
+    [10] period_flag
+    [11-16] other_robots (3x dx,dy)
+    [17-19] held_artifact_colors
+    [20] pattern_matches
+    [21] is_in_legal_zone             (NEW: 0/1 — can I shoot legally?)
+    [22] dist_to_goal                 (NEW: euclidean distance to goal)
+    [23] angle_error_to_goal          (NEW: signed heading error, radians)
+    [24] nearest_artifact_color       (NEW: 0=none, 1=purple, 2=green)
+    [25] next_color_needed            (NEW: 1=purple, 2=green)
+    [26] own_score                    (NEW: strategic awareness)
+    [27] opp_score                    (NEW: strategic awareness)
+    """
     robot = env.state.robots[env.controlled_robot_idx]
+
+    # --- Nearest artifact (position + color) ---
     nx, ny, min_d = 72.0, 72.0, float("inf")
+    nearest_color = 0.0  # 0=none in range
     for a in env.state.artifacts:
         if 0 <= a.x <= env.cfg.field.FIELD_SIZE and 0 <= a.y <= env.cfg.field.FIELD_SIZE:
             d = math.hypot(a.x - robot.x, a.y - robot.y)
             if d < min_d:
                 min_d, nx, ny = d, a.x, a.y
+                nearest_color = 1.0 if a.color == ArtifactColor.PURPLE else 2.0
 
     goal_pos = env.cfg.field.RED_GOAL_POS if robot.alliance == Alliance.RED else env.cfg.field.BLUE_GOAL_POS
     ramp = env.state.red_ramp if robot.alliance == Alliance.RED else env.state.blue_ramp
@@ -28,6 +68,7 @@ def get_obs(env) -> np.ndarray:
         GamePeriod.ENDED: 3,
     }[env.state.period]
 
+    # --- Original 11 base features (indices 0-10) ---
     base = [
         robot.x,
         robot.y,
@@ -42,6 +83,7 @@ def get_obs(env) -> np.ndarray:
         float(p_flag),
     ]
 
+    # --- Other robots (indices 11-16) ---
     others = []
     for i, r in enumerate(env.state.robots):
         if i != env.controlled_robot_idx:
@@ -54,11 +96,65 @@ def get_obs(env) -> np.ndarray:
     while len(others_flat) < 6:
         others_flat.extend([0.0, 0.0])
 
+    # --- Held artifact colors (indices 17-19) ---
     held = [0.0] * 3
     for i, a in enumerate(robot.artifacts_held[:3]):
         held[i] = 1.0 if a.color == ArtifactColor.PURPLE else 2.0
 
-    return np.array(base + others_flat + held + [float(ramp.count_pattern_matches(env.state.motif))], dtype=np.float32)
+    # --- Pattern matches (index 20) ---
+    pattern_matches = float(ramp.count_pattern_matches(env.state.motif))
+
+    # === NEW FEATURES (indices 21-27) ===
+
+    # [21] Is robot in legal launch zone? (binary 0/1)
+    is_legal = float(env._launch_is_legal(robot))
+
+    # [22] Distance to goal (euclidean)
+    goal_dx = goal_pos[0] - robot.x
+    goal_dy = goal_pos[1] - robot.y
+    dist_to_goal = math.hypot(goal_dx, goal_dy)
+
+    # [23] Signed angle error between heading and goal direction
+    goal_angle = math.atan2(goal_dy, goal_dx)
+    angle_error = _normalize_angle(goal_angle - robot.angle)
+
+    # [24] Nearest artifact color (already computed above)
+
+    # [25] Next color needed by motif pattern
+    motif = env.state.motif
+    ramp_count = ramp.count()
+    if motif:
+        expected_full = motif * 3  # e.g. "PGP" * 3 = "PGPPGPPGP"
+        if ramp_count < len(expected_full):
+            next_char = expected_full[ramp_count]
+            next_color_needed = 1.0 if next_char == "P" else 2.0
+        else:
+            next_color_needed = 1.0  # ramp full, doesn't matter
+    else:
+        next_color_needed = 1.0  # no motif, default
+
+    # [26-27] Scores
+    if robot.alliance == Alliance.RED:
+        own_score = float(env.state.red_score)
+        opp_score = float(env.state.blue_score)
+    else:
+        own_score = float(env.state.blue_score)
+        opp_score = float(env.state.red_score)
+
+    new_features = [
+        is_legal,            # [21]
+        dist_to_goal,        # [22]
+        angle_error,         # [23]
+        nearest_color,       # [24]
+        next_color_needed,   # [25]
+        own_score,           # [26]
+        opp_score,           # [27]
+    ]
+
+    return np.array(
+        base + others_flat + held + [pattern_matches] + new_features,
+        dtype=np.float32,
+    )
 
 
 def get_info(env) -> Dict[str, Any]:

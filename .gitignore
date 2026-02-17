@@ -5,7 +5,8 @@ __pycache__/
 *.so
 .Python
 
-# Virtual environments
+# Virtual environments (all common names)
+.venv/
 venv/
 env/
 ENV/
@@ -18,6 +19,7 @@ ENV/
 outputs/models/*.zip
 outputs/models/*.pkl
 outputs/logs/
+outputs/tensorboard/
 outputs/eval/*/videos/
 
 # Keep BEST_EVER and _latest
@@ -32,19 +34,21 @@ outputs/eval/*/videos/
 *~
 .cursor/
 
+# Claude Code (machine-specific settings)
+.claude/settings.json
+.claude/settings.local.json
+
 # OS
 .DS_Store
 Thumbs.db
 
-# Temporary files
+# Temporary / backup artefacts
 *.tmp
-*.bak
 *.log
+*.bak
+*.bak_*
 
 # Large model files (keep tracked ones)
 *.pth
 *.pt
 *.ckpt
-
-# Data (uncomment if you have large datasets)
-# data/

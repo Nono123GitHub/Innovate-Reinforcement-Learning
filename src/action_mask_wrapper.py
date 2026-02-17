@@ -1,8 +1,17 @@
 """
 Action Masking Wrapper - Prevents invalid actions.
 
-Physically prevents agent from launching when it has no artifacts.
-This is stronger than penalties - agent literally can't make the mistake.
+Physically prevents agent from launching unless it has artifacts AND
+is in a legal launch zone.  This is stronger than penalties — the agent
+literally cannot make the mistake.
+
+Masked actions (launch blocked when):
+  1. artifacts_held == 0  (dry fire)
+  2. not in legal zone    (illegal throw)
+
+Note: This checks pre-physics state.  A belt-and-suspenders check in
+apply_interactions() catches the edge case where the robot moves out
+of the legal zone during the physics step.
 """
 from __future__ import annotations
 
@@ -12,14 +21,13 @@ import numpy as np
 
 class ActionMaskWrapper(gym.ActionWrapper):
     """
-    Mask invalid actions to prevent spam exploitation.
+    Mask invalid launch actions before the environment sees them.
 
-    Key insight: Instead of penalizing bad actions AFTER they happen,
-    prevent them from happening in the first place.
+    Launch (action[3] > 0.5) is only allowed when BOTH conditions hold:
+      - artifacts_held > 0   (obs[3])
+      - in legal launch zone (obs[21])
 
-    Rules:
-    - If artifacts_held == 0: Force action[3] (launch) to -1.0 (no launch)
-    - This prevents dry fire spam entirely
+    This mechanically prevents dry fires AND illegal throws.
     """
 
     def __init__(self, env):
@@ -37,30 +45,25 @@ class ActionMaskWrapper(gym.ActionWrapper):
         Returns:
             Masked action with invalid actions prevented
         """
-        # Get observation to check artifact count
-        # Note: In vectorized envs, we need the latest obs
-        # This assumes the obs is available via the unwrapped env
+        if action[3] <= 0.5:
+            return action
+
         try:
             obs = self.env.unwrapped._get_obs() if hasattr(self.env, 'unwrapped') else None
 
             if obs is not None:
-                artifacts_held = int(obs[3])  # obs[3] = len(robot.artifacts_held)
+                artifacts_held = int(obs[3])   # obs[3]  = len(robot.artifacts_held)
+                is_legal_zone = obs[21] > 0.5  # obs[21] = is_in_legal_zone
 
-                # Mask launch action if no artifacts
-                if artifacts_held == 0 and action[3] > 0.5:
-                    action[3] = -1.0  # Force NO LAUNCH
+                # Allow launch ONLY when holding artifacts AND in legal zone
+                if not (artifacts_held > 0 and is_legal_zone):
+                    action[3] = -1.0
                     self.masked_launches += 1
         except Exception:
-            # If we can't get obs, don't mask (safer fallback)
             pass
 
         return action
 
     def reset(self, **kwargs):
-        """Reset and print masking stats if debug enabled."""
-        if self.masked_launches > 0:
-            # Only print occasionally to avoid spam
-            if self.masked_launches > 100:
-                print(f"[ActionMask] Prevented {self.masked_launches} invalid launches")
         self.masked_launches = 0
         return self.env.reset(**kwargs)

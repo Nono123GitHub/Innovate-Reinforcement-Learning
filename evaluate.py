@@ -21,6 +21,9 @@ Run:
 """
 from __future__ import annotations
 
+import warnings
+warnings.filterwarnings("ignore", message="pkg_resources is deprecated", category=UserWarning)
+
 import argparse
 import inspect
 import json
@@ -1270,8 +1273,9 @@ def run_evaluate(args: Any) -> int:
         except Exception:
             baseline_rows = None
     
-    if baseline_rows is None or args.refresh_baseline:
-        print("[BASELINE] generating fresh baseline...", flush=True)
+    if baseline_rows is None or baseline_stale or args.refresh_baseline:
+        reason = "stale fingerprint" if baseline_stale else "refresh requested" if args.refresh_baseline else "no cache"
+        print(f"[BASELINE] generating fresh baseline ({reason})...", flush=True)
         base_policy = ScriptedPolicy(level=AILevel.EXPERT, robot_idx=0)
         base_rows, base_runmeta = run_eval(
             kind="baseline",

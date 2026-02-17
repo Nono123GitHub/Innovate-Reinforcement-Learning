@@ -159,6 +159,12 @@ def apply_interactions(
     # Launch: attempts + illegal throw diagnostics (foul assessment is done in the resolution block
     # where we can also detect G419 opponent-goal violations without double-counting).
     # ------------------------------------------------------------
+    # Suppress launch outside legal zone (mechanical enforcement).
+    # ActionMaskWrapper checks pre-physics position; this catches the edge case
+    # where the robot moves out of the zone during the physics step.
+    if launch and len(robot.artifacts_held) > 0 and not launch_is_legal_fn(robot):
+        launch = False
+
     if launch and state.period != GamePeriod.TRANSITION:
         # Shot attempt always counts for hero metrics
         if robot_idx == controlled_robot_idx:

@@ -560,6 +560,7 @@ def record_videos_for_seeds(
                 hero_level=hero_level,
                 opp_level=opp_level,
                 controlled_robot_idx=0,
+                rl_auto_only=True,  # CRITICAL: Match training - only record AUTO+TRANSITION
             )
             base_env = TerminalMetricsWrapper(base_env)
 
@@ -593,6 +594,9 @@ def record_videos_for_seeds(
 
             # 3) Attach model + optional DummyVecEnv/VecNormalize
             pol.attach_env(base_env)
+            if isinstance(pol, SB3Policy):
+                from src.action_mask_wrapper import ActionMaskWrapper
+                base_env = ActionMaskWrapper(base_env)
             step_env = pol.attach_and_wrap(base_env)
 
             # 4) Run one episode to generate the clip
@@ -1173,7 +1177,9 @@ class SB3Policy(Policy):
         vn = self._VecNormalize.load(str(self.vecnorm_path), venv)
         vn.training = False
         vn.norm_reward = False
-        self.model.set_env(vn)
+        # Use PPO.load instead of set_env to handle n_envs mismatch (trained with 4, eval with 1)
+        from stable_baselines3 import PPO as _PPO
+        self.model = _PPO.load(str(self.model_path), env=vn)
         self.vec_env = vn
         return vn
 
@@ -1612,6 +1618,8 @@ def run_eval(
     vec_path = ""
 
     if isinstance(policy, SB3Policy):
+        from src.action_mask_wrapper import ActionMaskWrapper
+        base_env = ActionMaskWrapper(base_env)
         step_env = policy.attach_and_wrap(base_env)
         deterministic = policy.deterministic
         model_path = str(policy.model_path)

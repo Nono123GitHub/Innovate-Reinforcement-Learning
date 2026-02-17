@@ -66,10 +66,14 @@ def make_decode_vec_env(
     norm_obs: bool = True,
     norm_reward: bool = True,
     clip_obs: float = 10.0,
+    action_masking: bool = False,
 ):
-    """Factory for SB3 VecEnv + optional VecNormalize."""
+    """Factory for SB3 VecEnv + optional VecNormalize.
+
+    action_masking: If True, prevent shooting when artifacts_held=0 (anti-spam).
+    """
     try:
-        from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
+        from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
     except ImportError:
         raise RuntimeError("stable-baselines3>=2.0.0 required for make_decode_vec_env()")
 
@@ -87,10 +91,19 @@ def make_decode_vec_env(
                 opp_level=opp_level,
                 controlled_robot_idx=controlled_robot_idx,
             )
+
+            # Apply action masking if enabled
+            if action_masking:
+                from src.action_mask_wrapper import ActionMaskWrapper
+                env = ActionMaskWrapper(env)
+
             return env
         return _init
 
-    vec = DummyVecEnv([_make_thunk(i) for i in range(n_envs)])
+    thunks = [_make_thunk(i) for i in range(n_envs)]
+    # SubprocVecEnv runs each env in its own process (true parallelism, bypasses GIL).
+    # Fall back to DummyVecEnv for n_envs=1 (no subprocess overhead).
+    vec = SubprocVecEnv(thunks) if n_envs > 1 else DummyVecEnv(thunks)
 
     if seed is not None:
         vec.seed(int(seed))
