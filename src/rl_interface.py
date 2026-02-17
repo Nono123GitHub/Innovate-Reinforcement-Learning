@@ -188,6 +188,7 @@ def get_info(env) -> Dict[str, Any]:
         "auto_diag_shot_scored_red", "auto_diag_shot_scored_blue",
         "auto_diag_illegal_throws_red", "auto_diag_illegal_throws_blue",
         "auto_diag_fouls_red", "auto_diag_fouls_blue",
+        "blocked_prestaged_pickup_hero", "blocked_prestaged_pickup_team",
     ]
     for k in diag_keys:
         info[k] = float(getattr(env.state, k, 0.0))
@@ -206,14 +207,27 @@ def get_info(env) -> Dict[str, Any]:
     info["hero_stuck_steps"] = float(getattr(env, "hero_stuck_steps", 0.0))
     info["hero_spin_steps"] = float(getattr(env, "hero_spin_steps", 0.0))
     info["hero_collisions"] = float(getattr(env, "hero_collisions", 0.0))
-    info["hero_contact_fouls"] = float(getattr(env, "hero_contact_fouls", 0.0))
+    info["hero_minor_fouls"] = float(getattr(env, "hero_minor_fouls", 0.0))
+    info["hero_major_fouls"] = float(getattr(env, "hero_major_fouls", 0.0))
+    # Backward-compatible alias: total foul count now derives from minor+major.
+    info["hero_contact_fouls"] = info["hero_minor_fouls"] + info["hero_major_fouls"]
+    info["hero_foul_points"] = 5.0 * info["hero_minor_fouls"] + 15.0 * info["hero_major_fouls"]
     info["hero_pick_success"] = float(getattr(env, "hero_pick_success", 0.0))
     info["hero_shot_attempts"] = float(getattr(env, "hero_shot_attempts", 0.0))
     info["hero_shot_scored"] = float(getattr(env, "hero_shot_scored", 0.0))
+    info["hero_launch_points"] = float(getattr(env, "hero_launch_points", 0.0))
     info["hero_illegal_throws"] = float(getattr(env, "hero_illegal_throws", 0.0))
 
     info["hero_stuck_ratio"] = info["hero_stuck_steps"] / max(1.0, info["hero_steps"])
     info["hero_spin_ratio"] = info["hero_spin_steps"] / max(1.0, info["hero_steps"])
     info["hero_shot_acc"] = info["hero_shot_scored"] / max(1.0, info["hero_shot_attempts"])
+
+    # Pattern matching metrics (for TensorBoard + dashboard)
+    robot = env.state.robots[env.controlled_robot_idx]
+    is_red = robot.alliance == Alliance.RED
+    ramp = env.state.red_ramp if is_red else env.state.blue_ramp
+    motif = env.state.motif
+    info["hero_pattern_matches"] = float(ramp.count_pattern_matches(motif)) if motif else 0.0
+    info["hero_ramp_count"] = float(ramp.count())
 
     return info

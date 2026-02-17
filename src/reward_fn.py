@@ -2,11 +2,10 @@
 """
 Reward computation for DECODE RL environment.
 
-VERSION 3 (aligned with RewardWeights V5):
-- Advanced navigation: orientation-gated approach, anti-reverse, ready zone
-- Carry urgency multiplier: 1.0→1.0→2.5→5.0 for held counts 0-3
-- Bulletproof dry fire detection with comprehensive evidence checking
-- Anti-exploit: angle gating, target flicker prevention, state management
+VERSION 10 (aligned with RewardWeights V10):
+- All V9 features (navigation, carry urgency, dry fire, anti-exploit, aim shaping)
+- Pattern matching: correct_color_pickup bonus, pattern_match_scored reward
+- Navigation targeting biased toward correct-color artifact (1.5× radius cap)
 - Optional debug logging: DECODE_REWARD_DEBUG=1
 
 All shaping weights come from src.reward_shaping.RewardWeights.
@@ -22,6 +21,7 @@ from typing import Any, Tuple
 DEBUG = os.environ.get("DECODE_REWARD_DEBUG", "0") == "1"
 
 # Single source of truth for reward knobs:
+from src.decode_types import Alliance, ArtifactColor, GamePeriod
 from src.reward_shaping import RewardWeights, DEFAULT_REWARD_WEIGHTS
 
 
@@ -48,6 +48,26 @@ def _goal_pos_for_robot(env: Any, robot: Any) -> Tuple[float, float]:
 def _normalize_angle(angle: float) -> float:
     """Wrap *angle* into the range (-pi, pi]."""
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _next_expected_color(env: Any, robot: Any, offset: int = 0) -> ArtifactColor | None:
+    """Return the ArtifactColor needed at ramp position (current + offset), or None if no motif.
+
+    offset=0: the very next ramp slot (used for navigation targeting).
+    offset=N: N slots ahead (used when the agent already holds N artifacts,
+              to check what color the N+1th pickup should be).
+    """
+    motif = getattr(env.state, "motif", "")
+    if not motif:
+        return None
+    is_red = _alliance_name(getattr(robot, "alliance", "")) == "RED"
+    ramp = env.state.red_ramp if is_red else env.state.blue_ramp
+    expected_full = motif * 3  # e.g. "PGP" → "PGPPGPPGP"
+    pos = ramp.count() + offset
+    if pos >= len(expected_full):
+        return None
+    char = expected_full[pos]
+    return ArtifactColor.PURPLE if char == "P" else ArtifactColor.GREEN
 
 
 def _is_launch_legal(env: Any, robot: Any) -> bool:
@@ -90,11 +110,12 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
     """
     Compute and return per-step reward for DecodeEnv.
 
-    REWARD HIERARCHY (V5):
+    REWARD HIERARCHY (V10):
     1. Scoring (shot_scored × load_bonus): 20-60 reward - DOMINANT
-    2. Pickup (held_gain): 7.5 per artifact - KEY MILESTONE
-    3. Navigation (approach/orient): Dense breadcrumbs, urgency-scaled
-    4. Penalties: dry_fire=-10, fouls/illegal=-1, dense behavior shaping
+    2. Pickup (held_gain + correct_color_pickup): 12-16 per artifact - KEY MILESTONE
+    3. Pattern match gain: +5 per ramp match increase after scoring
+    4. Navigation (approach/orient/aim): Dense breadcrumbs, urgency-scaled, color-biased targeting
+    5. Penalties: stuck/spin/foul dense shaping; dry_fire/illegal MASKED by ActionMaskWrapper
     """
     w = weights if weights is not None else getattr(env, "reward_w", None) or DEFAULT_REWARD_WEIGHTS
 
@@ -114,7 +135,9 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
     d_shot_attempt = _delta_counter("hero_shot_attempts")
     d_shot_scored = _delta_counter("hero_shot_scored")
     d_illegal = _delta_counter("hero_illegal_throws")
-    d_fouls = _delta_counter("hero_contact_fouls")
+    d_minor_fouls = _delta_counter("hero_minor_fouls")
+    d_major_fouls = _delta_counter("hero_major_fouls")
+    d_fouls = d_minor_fouls + d_major_fouls
     d_stuck = _delta_counter("hero_stuck_steps")
     d_spin = _delta_counter("hero_spin_steps")
 
@@ -167,11 +190,16 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
         tx, ty = _goal_pos_for_robot(env, robot)
         target_key = "goal"
     else:
-        # Empty: target is nearest on-field artifact
+        # Empty: target is nearest on-field artifact, biased toward correct color.
+        # Prefer correct-color artifact if within 1.5× distance of absolute nearest.
         fs = float(env.cfg.field.FIELD_SIZE)
         nearest_dist = float("inf")
         nx: float | None = None
         ny: float | None = None
+        correct_dist = float("inf")
+        cx: float | None = None
+        cy: float | None = None
+        expected_color = _next_expected_color(env, robot, offset=held_count)
         for a in env.state.artifacts:
             ax = float(a.x)
             ay = float(a.y)
@@ -181,10 +209,19 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
                     nearest_dist = d
                     nx = ax
                     ny = ay
-        if nx is not None and ny is not None:
+                if expected_color is not None and a.color == expected_color and d < correct_dist:
+                    correct_dist = d
+                    cx = ax
+                    cy = ay
+        # Use correct-color target if within 1.5× nearest distance
+        if cx is not None and cy is not None and correct_dist <= 1.5 * nearest_dist:
+            tx = cx
+            ty = cy
+            target_key = f"art:{cx:.4f},{cy:.4f}"
+        elif nx is not None and ny is not None:
             tx = nx
             ty = ny
-            target_key = f"art:{nx:.4f},{ny:.4f}"  # Unique ID prevents flicker exploit
+            target_key = f"art:{nx:.4f},{ny:.4f}"
 
     # Reset distance cache on target change (anti-flicker, anti-oscillation)
     prev_target_key = str(getattr(env, "_prev_target_key", "none"))
@@ -221,8 +258,8 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
     # Backward penalty - longitudinal velocity check (v_fwd = projection onto heading)
     backward_w = float(getattr(w, "backward_penalty", 0.0))
     if backward_w != 0.0:
-        vx = float(getattr(robot, "vx", 0.0))
-        vy = float(getattr(robot, "vy", 0.0))
+        vx = float(getattr(robot, "velocity_x", 0.0))
+        vy = float(getattr(robot, "velocity_y", 0.0))
         v_fwd = vx * math.cos(robot_angle) + vy * math.sin(robot_angle)
         bv_thresh = float(getattr(w, "backward_velocity_thresh", 0.5))
         if v_fwd < -bv_thresh:
@@ -234,6 +271,22 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
     held_gain = float(getattr(w, "held_gain", 0.0))
     if d_held > 0 and held_gain != 0.0:
         reward += held_gain * float(d_held)
+
+    # Color-correct pickup bonus: reward picking up the artifact that matches the next motif position.
+    # Fires on top of held_gain. No penalty for wrong color — just a bonus for correct.
+    # Uses offset to account for artifacts already held (they'll be scored FIFO before this one).
+    correct_pickup_w = float(getattr(w, "correct_color_pickup", 0.0))
+    if d_held > 0 and correct_pickup_w != 0.0:
+        newly_picked = robot.artifacts_held[-d_held:]
+        for i, a in enumerate(newly_picked):
+            # prev_held artifacts are ahead in FIFO queue, plus any earlier new pickups
+            slot_offset = prev_held + i
+            expected_color = _next_expected_color(env, robot, offset=slot_offset)
+            if expected_color is not None and a.color == expected_color:
+                reward += correct_pickup_w
+                if DEBUG:
+                    print(f"[REWARD] CORRECT COLOR PICKUP: +{correct_pickup_w} "
+                          f"(slot {slot_offset}, got {a.color.value}, needed {expected_color.value})")
 
     env._prev_artifacts_held = cur_held
 
@@ -267,8 +320,25 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
 
     # Ready zone - magnetic reward for staying in launch zone with artifacts, urgency-scaled
     ready_zone_w = float(getattr(w, "ready_zone", 0.0))
-    if ready_zone_w != 0.0 and cur_held > 0 and _is_launch_legal(env, robot):
+    in_legal_zone = cur_held > 0 and _is_launch_legal(env, robot)
+    if ready_zone_w != 0.0 and in_legal_zone:
         reward += ready_zone_w * carry_urgency
+
+    # Aim quality - dense cos(angle_error) gradient when carrying + in legal zone.
+    # Teaches the agent to turn toward the goal to unlock the shot-ready mask.
+    # NOT scaled by carry_urgency — this is a fine-tuning signal, not a goal-seeking
+    # one. Scaling it would make camping-while-aimed more profitable than scoring.
+    aim_w = float(getattr(w, "aim_quality_step", 0.0))
+    if aim_w != 0.0 and in_legal_zone:
+        gx, gy = _goal_pos_for_robot(env, robot)
+        dx_aim = gx - rx
+        dy_aim = gy - ry
+        dist_aim = math.hypot(dx_aim, dy_aim)
+        if dist_aim > 1e-6:
+            angle_to_goal = math.atan2(dy_aim, dx_aim)
+            angle_err = abs(_normalize_angle(angle_to_goal - robot_angle))
+            # cos gives smooth gradient: 1.0 at perfect aim, 0 at 90°, <0 beyond
+            reward += aim_w * max(0.0, math.cos(angle_err))
 
     # Dry fire detection - 4-way evidence check (prev_held, d_held, scored, illegal)
     attempt_w = float(getattr(w, "shot_attempt", 0.0))
@@ -305,7 +375,23 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
         load_bonus = float(max(prev_held, 1))
         reward += scored_w * load_bonus * float(d_shot_scored)
 
-    # Penalties - sparse (illegal, foul) and dense (stuck, spin)
+    # Pattern match gain - reward when ramp pattern matches increase (after scoring)
+    pattern_scored_w = float(getattr(w, "pattern_match_scored", 0.0))
+    if pattern_scored_w != 0.0:
+        is_red = _alliance_name(getattr(robot, "alliance", "")) == "RED"
+        ramp = env.state.red_ramp if is_red else env.state.blue_ramp
+        motif = getattr(env.state, "motif", "")
+        cur_pattern_matches = float(ramp.count_pattern_matches(motif)) if motif else 0.0
+        prev_pattern_matches = float(getattr(env, "_prev_pattern_matches", 0.0))
+        d_pattern = cur_pattern_matches - prev_pattern_matches
+        if d_pattern > 0.0:
+            reward += pattern_scored_w * d_pattern
+            if DEBUG:
+                print(f"[REWARD] PATTERN MATCH GAIN: +{pattern_scored_w * d_pattern} "
+                      f"(matches {prev_pattern_matches} → {cur_pattern_matches})")
+        env._prev_pattern_matches = cur_pattern_matches
+
+    # Penalties - sparse (illegal, foul) and dense (stuck, spin, proximity)
     illegal_w = float(getattr(w, "illegal_throw", 0.0))
     if d_illegal > 0.0 and illegal_w != 0.0:
         reward -= illegal_w * float(d_illegal)
@@ -313,6 +399,46 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
     foul_w = float(getattr(w, "contact_foul", 0.0))
     if d_fouls > 0.0 and foul_w != 0.0:
         reward -= foul_w * float(d_fouls)
+
+    # AUTO contact foul (G402.A) — separate heavier penalty for contacting
+    # an opponent fully in their own half during AUTO.
+    auto_foul_w = float(getattr(w, "auto_contact_foul", 0.0))
+    if auto_foul_w != 0.0 and env.state.period == GamePeriod.AUTONOMOUS:
+        # Use the true AUTO contact foul counter for the hero's alliance.
+        # This is the rule-level signal (G402.A), not the generic hero collision proxy.
+        if robot.alliance == Alliance.RED:
+            cur_auto_fouls = float(getattr(env.state, "red_auto_contact_fouls", 0.0))
+        else:
+            cur_auto_fouls = float(getattr(env.state, "blue_auto_contact_fouls", 0.0))
+        prev_auto_fouls = float(getattr(env, "_prev_auto_contact_fouls", 0.0))
+        d_auto_fouls = cur_auto_fouls - prev_auto_fouls
+        if d_auto_fouls > 0.0:
+            reward -= auto_foul_w * d_auto_fouls
+        env._prev_auto_contact_fouls = cur_auto_fouls
+
+    # Dense opponent proximity penalty (AUTO only) — gradient signal to steer
+    # away from opponents before a collision/foul occurs.
+    prox_w = float(getattr(w, "auto_opponent_proximity_step", 0.0))
+    prox_radius = float(getattr(w, "auto_opponent_proximity_radius", 30.0))
+    if prox_w != 0.0 and env.state.period == GamePeriod.AUTONOMOUS and prox_radius > 0.0:
+        hero_alliance = robot.alliance
+        for other in env.state.robots:
+            if other is robot:
+                continue
+            if other.alliance == hero_alliance:
+                continue
+            ox = float(other.x)
+            oy = float(other.y)
+            dist_opp = math.hypot(ox - rx, oy - ry)
+            if dist_opp < prox_radius and dist_opp > 1e-6:
+                # Forward component toward opponent: dot(heading, direction_to_opp)
+                dir_x = (ox - rx) / dist_opp
+                dir_y = (oy - ry) / dist_opp
+                fwd_toward = math.cos(robot_angle) * dir_x + math.sin(robot_angle) * dir_y
+                if fwd_toward > 0.0:
+                    # Scale: stronger when closer (linear falloff)
+                    closeness = 1.0 - (dist_opp / prox_radius)
+                    reward -= prox_w * fwd_toward * closeness
 
     stuck_w = float(getattr(w, "stuck_step", 0.0))
     if d_stuck > 0.0 and stuck_w != 0.0:

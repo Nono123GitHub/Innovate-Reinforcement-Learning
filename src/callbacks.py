@@ -8,7 +8,7 @@ class DojoMetricsCallback(BaseCallback):
     Logs hero metrics to console and TensorBoard during training.
 
     Prints a dashboard every `print_freq` episodes showing:
-    - Hero gameplay metrics (pickups, shots, illegal throws, stuck %, fouls)
+    - Hero gameplay metrics (pickups, shots, illegal throws, stuck %, minor/major fouls)
     - Score summary (own, opponent, margin)
     - Training stats (timesteps, elapsed time, throughput)
     """
@@ -55,10 +55,14 @@ class DojoMetricsCallback(BaseCallback):
                 "pickups":   float(info.get("hero_pick_success", 0)),
                 "shots":     float(info.get("hero_shot_attempts", 0)),
                 "scored":    float(info.get("hero_shot_scored", 0)),
+                "launch_pts": float(info.get("hero_launch_points", 0)),
                 "illegal":   float(info.get("hero_illegal_throws", 0)),
                 "stuck_pct": float(info.get("hero_stuck_ratio", 0)) * 100,
                 "spin_pct":  float(info.get("hero_spin_ratio", 0)) * 100,
-                "fouls":     float(info.get("hero_contact_fouls", 0)),
+                "minor_fouls": float(info.get("hero_minor_fouls", 0)),
+                "major_fouls": float(info.get("hero_major_fouls", 0)),
+                "pattern_matches": float(info.get("hero_pattern_matches", 0)),
+                "ramp_count":  float(info.get("hero_ramp_count", 0)),
                 "own_score": red,
                 "opp_score": blue,
                 "margin":    red - blue,
@@ -143,7 +147,39 @@ class DojoMetricsCallback(BaseCallback):
         # Shot accuracy (recent)
         r_shots = r("shots")
         r_scored = r("scored")
+        r_pickups = r("pickups")
+        r_launch_pts = r("launch_pts")
         shot_acc = (r_scored / r_shots * 100) if r_shots > 0 else 0
+
+        # Hero funnel ratios: compute Last/All/Best in the same style as other rows
+        recent = self.ep_data[-n:]
+        all_eps = self.ep_data
+
+        def _ratio_last(num: str, den: str) -> float:
+            nsum = sum(e[num] for e in recent)
+            dsum = sum(e[den] for e in recent)
+            return (nsum / dsum) if dsum > 0 else 0.0
+
+        def _ratio_all(num: str, den: str) -> float:
+            nsum = sum(e[num] for e in all_eps)
+            dsum = sum(e[den] for e in all_eps)
+            return (nsum / dsum) if dsum > 0 else 0.0
+
+        def _ratio_best(num: str, den: str) -> float:
+            vals = [(e[num] / e[den]) for e in all_eps if e[den] > 0]
+            return max(vals) if vals else 0.0
+
+        attempts_per_pick_last = _ratio_last("shots", "pickups")
+        attempts_per_pick_all = _ratio_all("shots", "pickups")
+        attempts_per_pick_best = _ratio_best("shots", "pickups")
+
+        score_per_attempt_last = _ratio_last("scored", "shots")
+        score_per_attempt_all = _ratio_all("scored", "shots")
+        score_per_attempt_best = _ratio_best("scored", "shots")
+
+        points_per_score_last = _ratio_last("launch_pts", "scored")
+        points_per_score_all = _ratio_all("launch_pts", "scored")
+        points_per_score_best = _ratio_best("launch_pts", "scored")
 
         # Illegal rate (recent)
         r_illegal = r("illegal")
@@ -168,10 +204,24 @@ class DojoMetricsCallback(BaseCallback):
         print(f"  {'HERO':<18} {'Last ' + str(n):>11} {'All ' + str(self.ep_count):>9} {'Best':>7}")
         print(f"  {'─' * (W - 4)}")
         print(f"  Pickups       {t('pickups')}    {r('pickups'):>9.1f} {a('pickups'):>9.1f} {best_pickups:>7.0f}")
+        print(f"  Shot attempts {t('shots')}    {r('shots'):>9.1f} {a('shots'):>9.1f}")
         print(f"  Shots scored  {t('scored')}    {r('scored'):>9.1f} {a('scored'):>9.1f}  {shot_acc:>4.0f}%")
+        print(f"  Launch Pts    {t('launch_pts')}    {r('launch_pts'):>9.1f} {a('launch_pts'):>9.1f}")
+        print(f"  Pattern Match {t('pattern_matches')}    {r('pattern_matches'):>9.1f} {a('pattern_matches'):>9.1f} {self._best('pattern_matches'):>7.0f}")
+        # Pattern match rate: matches / ramp artifacts placed
+        r_ramp = r("ramp_count")
+        a_ramp = a("ramp_count")
+        r_pat_rate = (r("pattern_matches") / r_ramp * 100) if r_ramp > 0 else 0
+        a_pat_rate = (a("pattern_matches") / a_ramp * 100) if a_ramp > 0 else 0
+        print(f"  Pattern Rate  {' ':>2}   {r_pat_rate:>8.0f}% {a_pat_rate:>8.0f}%")
+        print(f"  Attempts/Pick {' ':>2}   {attempts_per_pick_last:>9.2f} {attempts_per_pick_all:>9.2f} {attempts_per_pick_best:>7.2f}")
+        print(f"  Score/Attempt {' ':>2}   {score_per_attempt_last:>9.2f} {score_per_attempt_all:>9.2f} {score_per_attempt_best:>7.2f}")
+        print(f"  Points/Score  {' ':>2}   {points_per_score_last:>9.2f} {points_per_score_all:>9.2f} {points_per_score_best:>7.2f}")
         print(f"  Illegal       {t('illegal', False)}    {r('illegal'):>9.1f} {a('illegal'):>9.1f}  {illegal_rate:>4.0f}%")
         print(f"  Stuck %       {t('stuck_pct', False)}   {r('stuck_pct'):>8.1f}% {a('stuck_pct'):>8.1f}%")
-        print(f"  Fouls         {t('fouls', False)}    {r('fouls'):>9.1f} {a('fouls'):>9.1f}")
+        print(f"  Minor Fouls   {t('minor_fouls', False)}    {r('minor_fouls'):>9.1f} {a('minor_fouls'):>9.1f}")
+        print(f"  Major Fouls   {t('major_fouls', False)}    {r('major_fouls'):>9.1f} {a('major_fouls'):>9.1f}")
+        print(f"  Foul Pts      {' ':>2}   {5.0*r('minor_fouls') + 15.0*r('major_fouls'):>9.1f} {5.0*a('minor_fouls') + 15.0*a('major_fouls'):>9.1f}")
         print(f"  {'─' * (W - 4)}")
         print(f"  {'SCORE':<18} {'Last ' + str(n):>11} {'All ' + str(self.ep_count):>9} {'Best':>7}")
         print(f"  {'─' * (W - 4)}")

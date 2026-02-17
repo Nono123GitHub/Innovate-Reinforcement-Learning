@@ -1,8 +1,8 @@
 """
-evaluate_new.py (Dojo root) – Standalone evaluation report (independent of eval_decode).
+evaluate.py (Dojo root) – Standalone evaluation report (independent of tools/eval_decode).
 
 Comprehensive RL evaluation report for DECODE environment.
-Uses eval_common as the single dependency (eval_common re-exports from eval_decode).
+Uses tools.eval_common as the single dependency (re-exporting from tools.eval_decode).
 
 Sections:
   A. Summary - Headline scores, illegal behavior, top/bottom metrics
@@ -46,9 +46,9 @@ sys.path.insert(0, str(DOJO_ROOT))
 TENSORBOARD_LOG_DIR = DOJO_ROOT / "outputs" / "logs" / "tensorboard"
 TENSORBOARD_LOG_DIR.mkdir(parents=True, exist_ok=True)
 
-# Import from eval_common (standalone: no direct dependency on eval_decode)
+# Import from tools.eval_common (standalone: no direct dependency on tools.eval_decode)
 try:
-    from eval_common import (
+    from tools.eval_common import (
         BASELINE_LATEST_CSV,
         BASELINE_LATEST_META,
         DEFAULT_MODEL_PATH,
@@ -81,11 +81,11 @@ try:
         _col_f,
         _rate_from_bool,
     )
-    from eval_common import AILevel, ScriptedPolicy, SB3Policy, Scorecard, RunMeta
-    from eval_common import _RICH_OK, _eu_time
+    from tools.eval_common import AILevel, ScriptedPolicy, SB3Policy, Scorecard, RunMeta
+    from tools.eval_common import _RICH_OK, _eu_time
 except ImportError as e:
-    print(f"ERROR: Failed to import eval_common: {e}")
-    print("Ensure eval_common.py (and eval_decode.py) exist in Dojo root and you are running from there.")
+    print(f"ERROR: Failed to import tools.eval_common: {e}")
+    print("Ensure tools/eval_common.py and tools/eval_decode.py exist and you are running from Dojo root.")
     sys.exit(1)
 
 # ---------------------------
@@ -127,8 +127,8 @@ _KNOB_MAP: List[Tuple[List[str], List[str], str]] = [
      ["stuck_step", "spin_step"], "navigation penalties"),
     (["overflow"], 
      ["score_delta"], "overflow scoring"),
-    (["pattern"], 
-     ["score_delta"], "pattern scoring"),
+    (["pattern"],
+     ["correct_color_pickup", "pattern_match_scored"], "pattern matching"),
     (["classified"], 
      ["score_delta"], "classified scoring"),
     (["goals_pct", "accuracy"], 
@@ -255,24 +255,31 @@ def compute_extended_metrics(
     
     # Pickup & Carry metrics
     add_metric("Pick Success", "hero_pick_success", "Pickup & Carry", higher_is_better=True)
+    add_metric("Hero Attempts/Pick", "hero_attempts_per_pick", "Pickup & Carry", higher_is_better=True)
     add_metric("Leave Count", "hud.own.leave_count", "Pickup & Carry", higher_is_better=True)
     add_metric("Convert Ratio", "convert_ratio_launchpts_per_pick", "Pickup & Carry", higher_is_better=True)
     
     # Shooting metrics
     add_metric("Shot Attempts", "hero_shot_attempts", "Shooting", higher_is_better=True)
     add_metric("Shots Scored", "hero_shot_scored", "Shooting", higher_is_better=True)
+    add_metric("Hero Launch Points", "hero_launch_points", "Shooting", higher_is_better=True)
+    add_metric("Hero Score/Attempt", "hero_score_per_attempt", "Shooting", higher_is_better=True)
+    add_metric("Hero Points/Score", "hero_points_per_score", "Shooting", higher_is_better=True)
     add_metric("Goals %", "hud.own.goals_pct", "Shooting", higher_is_better=True)
     add_metric("Illegal Throws", "hero_illegal_throws", "Shooting", higher_is_better=False)
     
     # Scoring breakdown
     add_metric("Total Score", "own_score", "Scoring", higher_is_better=True)
     add_metric("Pattern Points", "hud.own.pattern_points", "Scoring", higher_is_better=True)
+    add_metric("Pattern Matches", "hero_pattern_matches", "Scoring", higher_is_better=True)
     add_metric("Classified Points", "hud.own.classified_points", "Scoring", higher_is_better=True)
     add_metric("Overflow Points", "hud.own.overflow_points", "Scoring", higher_is_better=True)
     add_metric("Opponent Score", "opp_score", "Scoring", higher_is_better=False)
     
     # Discipline
-    add_metric("Contact Fouls", "hero_contact_fouls", "Discipline", higher_is_better=False)
+    add_metric("Minor Fouls", "hero_minor_fouls", "Discipline", higher_is_better=False)
+    add_metric("Major Fouls", "hero_major_fouls", "Discipline", higher_is_better=False)
+    add_metric("Foul Points", "hero_foul_points", "Discipline", higher_is_better=False)
     add_metric("Collisions", "hero_collisions", "Discipline", higher_is_better=False)
     
     # Win/Loss
@@ -437,13 +444,13 @@ def compute_suggested_changes(
         priority += 1
     
     # High: fouls significantly elevated
-    foul_metric = next((m for m in metrics if m.name == "Contact Fouls"), None)
+    foul_metric = next((m for m in metrics if m.name == "Foul Points"), None)
     if foul_metric and foul_metric.is_significant and not foul_metric.is_better:
         if foul_metric.rl_value > foul_metric.base_value * 1.5:
             intensity = "+++" if foul_metric.rl_value > foul_metric.base_value * 3 else "++"
             changes.append(SuggestedChange(
                 priority=priority,
-                metric_name="Contact Fouls",
+                metric_name="Foul Points",
                 knobs=["contact_foul"],
                 current_values={k: current_weights.get(k, 0) for k in ["contact_foul"]},
                 intensity=intensity,
@@ -454,7 +461,7 @@ def compute_suggested_changes(
     # Add changes based on worst deficits
     _, bottom = get_top_bottom_metrics(metrics, n=5)
     for m in bottom:
-        if m.name in ["Contact Fouls", "Illegal Throws"]:
+        if m.name in ["Foul Points", "Illegal Throws"]:
             continue  # Already handled above
         
         knobs = get_knobs_for_metric(m.name)
@@ -794,7 +801,7 @@ def build_comprehensive_report(
     # Flatline
     flat_status = "⚠️ **WARNING**" if cheat_details["flatline_count"] > 0 else "✅ Pass"
     flat_seeds = ", ".join(str(s) for s in cheat_details["flatline_seeds"][:5]) if cheat_details["flatline_seeds"] else "—"
-    lines.append(f"| Action Flatline | {flat_status} | {cheat_details['flatline_count']} | {flat_seeds} | 50+ step action repeats with zero progress |")
+    lines.append(f"| Action Flatline (AUTO only) | {flat_status} | {cheat_details['flatline_count']} | {flat_seeds} | 50+ step action repeats with zero progress during AUTO |")
     lines.append("")
     
     # Physics integrity
@@ -931,7 +938,7 @@ def build_comprehensive_report(
     lines.append("```bash")
     if best_seed:
         lines.append(f"# Watch best performance")
-        lines.append(f"python eval_decode.py --run --policy PPO --episodes 1 --seed {best_seed} --opp EXPERT --deterministic --render")
+        lines.append(f"python tools/eval_decode.py --run --policy PPO --episodes 1 --seed {best_seed} --opp EXPERT --deterministic --render")
         lines.append("")
     
     for key in ["highest_fouls", "lowest_margin"]:
@@ -939,7 +946,7 @@ def build_comprehensive_report(
             seed, _ = film_seeds[key]
             label = "most illegal behavior" if key == "highest_fouls" else "worst performance"
             lines.append(f"# Watch {label}")
-            lines.append(f"python eval_decode.py --run --policy PPO --episodes 1 --seed {seed} --opp EXPERT --deterministic --render")
+            lines.append(f"python tools/eval_decode.py --run --policy PPO --episodes 1 --seed {seed} --opp EXPERT --deterministic --render")
             lines.append("")
     lines.append("```")
     lines.append("")
@@ -1027,7 +1034,7 @@ def build_comprehensive_report(
         if cheat_details["teleport_count"] > 0:
             lines.append(f"2. **Fix teleport/clipping** ({cheat_details['teleport_count']} episodes) - investigate physics")
         if cheat_details["flatline_count"] > 0:
-            lines.append(f"3. **Monitor action flatline** ({cheat_details['flatline_count']} episodes) - may indicate stuck agent")
+            lines.append(f"3. **Monitor AUTO flatline** ({cheat_details['flatline_count']} episodes) - repeated ineffective action windows during AUTO")
         lines.append("")
     
     lines.append("**Next Steps:**")
@@ -1037,7 +1044,7 @@ def build_comprehensive_report(
     if args.tensorboard:
         lines.append("4. View trends with `tensorboard --logdir outputs/logs/tensorboard/evaluations`")
     if delta > threshold and not cheat_details["has_violations"]:
-        lines.append("5. If clean, save as BEST_EVER with `python eval_decode.py --loop`")
+        lines.append("5. If clean, save as BEST_EVER with `python tools/eval_decode.py --loop`")
     lines.append("")
     
     lines.append("---")
@@ -1506,11 +1513,11 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python evaluate_new.py                    # Full evaluation
-  python evaluate_new.py --quick            # Quick check (20 episodes)
-  python evaluate_new.py --refresh-baseline # Regenerate baseline
-  python evaluate_new.py --no-videos        # Skip video recording
-  python evaluate_new.py --tensorboard      # Log results to TensorBoard
+  python evaluate.py                    # Full evaluation
+  python evaluate.py --quick            # Quick check (20 episodes)
+  python evaluate.py --refresh-baseline # Regenerate baseline
+  python evaluate.py --no-videos        # Skip video recording
+  python evaluate.py --tensorboard      # Log results to TensorBoard
         """
     )
     
