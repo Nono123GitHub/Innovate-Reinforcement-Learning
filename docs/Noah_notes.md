@@ -66,7 +66,7 @@ src/train_decode.py            ← DEPRECATED, redirects to train_ppo.py
 Wraps any Gymnasium env and overrides `step()`.
 Enforces two masks every step:
 
-1. **Launch mask** — if action[3] > 0.5 and the robot is NOT in a legal launch zone (`env._launch_is_legal`), the launch component is zeroed-out. Prevents G416 illegal-throw fouls.
+1. **Launch mask** — if action[3] > 0.5 and the robot is not shot-ready, launch is hard-blocked (`action[3] = -1`). Shot-ready requires all four checks: ammo (`obs[3] > 0`), legal zone (`obs[21]`), in range (`obs[22] <= LAUNCH_RANGE`), and aim tolerance (`|obs[23]| <= LAUNCH_ANGLE_TOLERANCE`).
 2. **Push mask** — if action[4] > 0.5 and obs[28] (`is_in_own_gate_zone`) is 0, the push component is set to −1. Prevents G417 wrong-gate fouls.
 
 Both masks share the same threshold (> 0.5) as the env's own action checks, so no action can slip through the gap.
@@ -180,9 +180,9 @@ Key functions:
 
 Key functions:
 - **`try_pickup(robot, state, cfg, rng)`** — if action[2] pressed and robot is near a loose artifact, pick it up into `robot.artifacts_held`. Opponent pre-staged pickup during AUTO is blocked by rule mask. Increments `hero_pick_success`.
-- **`try_launch(robot, state, cfg, launch_legal_fn)`** — if action[3] pressed, fire the front artifact toward the ramp. Checks legality; G416 (illegal throw that scored) triggers `hero_major_fouls` + `hero_major_foul_g416`. G419 (landed in opponent goal) triggers `hero_major_fouls` + `hero_major_foul_g419`. G418 (landed on opponent ramp) triggers `hero_major_fouls` + `hero_major_foul_g418`. Increments `hero_shot_attempts`, `hero_shot_scored`, `hero_launch_points`.
+- **`try_launch(robot, state, cfg, launch_legal_fn)`** — if action[3] pressed, fire the selected held artifact slot (chosen by `action[5]`, clamped to valid index). Checks legality; G416 (illegal throw that scored) triggers `hero_major_fouls` + `hero_major_foul_g416`. G419 (landed in opponent goal) triggers `hero_major_fouls` + `hero_major_foul_g419`. G418 (landed on opponent ramp) triggers `hero_major_fouls` + `hero_major_foul_g418`. Increments `hero_shot_attempts`, `hero_shot_scored`, `hero_launch_points`.
 - **`try_gate(robot, state, cfg)`** — if action[4] pressed and robot is near a gate:
-  - If near **own gate**: legal push, counts `hero_push_legal_success`. Captures `hero_ramp_cleared_balls` (number of artifacts knocked off the opponent's ramp by the gate opening). Also increments `hero_push_attempts`.
+  - If near **own gate**: legal push, counts `hero_push_legal_success`. Captures `hero_ramp_cleared_balls` (number of artifacts cleared off the robot's own ramp when its gate opens). Also increments `hero_push_attempts`.
   - If near **opponent gate**: G417 foul, counts `hero_major_fouls` + `hero_major_foul_g417` + `hero_push_wrong_gate_fouls`. Also increments `hero_push_attempts`.
 - **`move_artifact_to_tunnel(state, cfg, rng, artifact, alliance)`** — relocate an artifact to the tunnel + loading zone area (used after overflow or gate push).
 

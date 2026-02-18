@@ -44,7 +44,10 @@ class RewardWeights:
     # PATTERN MATCHING SHAPING
     # ===========================================
     correct_color_pickup: float = 4.0 # Sparse - bonus when artifact color matches next motif position (correct=+16, wrong=+12)
-    pattern_match_scored: float = 5.0 # Sparse - reward when ramp pattern matches increase after scoring
+    pattern_match_scored: float = 8.0 # Sparse - reward when ramp pattern matches increase after scoring (↑ from 5.0; proportional to 2-pt game value)
+    # Shot color selection (ball_sel action[5] quality signal)
+    shot_color_match: float = 8.0  # Sparse - fired ball color matches expected motif slot (immediate, classified shots only)
+    shot_color_miss: float = 6.0   # Sparse - fired ball color misses expected motif slot (penalty; net gap=14 vs random selection)
 
     # ===========================================
     # SHOOTING SHAPING

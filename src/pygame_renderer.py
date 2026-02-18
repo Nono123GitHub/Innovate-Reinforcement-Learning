@@ -941,7 +941,7 @@ class PygameRenderer:
                     t_end = min(max_dist, t_best)
                 return hx + t_end * dx, hy + t_end * dy
 
-            def _get_last_action_5():
+            def _get_last_action_6():
                 raw = None
                 try:
                     la = getattr(self, "last_actions", None)
@@ -961,15 +961,15 @@ class PygameRenderer:
                 if raw is None:
                     return None
                 try:
-                    if isinstance(raw, (list, tuple)) and len(raw) >= 5:
-                        return [float(raw[i]) for i in range(5)]
+                    if isinstance(raw, (list, tuple)) and len(raw) >= 6:
+                        return [float(raw[i]) for i in range(6)]
                 except Exception:
                     pass
                 try:
                     import numpy as _np
                     a = _np.asarray(raw, dtype=float).reshape(-1)
-                    if a.size >= 5:
-                        return [float(a[i]) for i in range(5)]
+                    if a.size >= 6:
+                        return [float(a[i]) for i in range(6)]
                 except Exception:
                     return None
                 return None
@@ -1116,10 +1116,10 @@ class PygameRenderer:
             draw_row("LAUNCH:", f"{lz_txt} | IL:{illegal}", 112, lz_col)
 
             # Optional: show last action (if available) - helps confirm illegal launch attempts.
-            act = _get_last_action_5()
+            act = _get_last_action_6()
             if act is not None:
-                v, w, p, L, g = act
-                draw_row("ACT:", f"v{v:+.2f} w{w:+.2f} P{int(p>0.5)} L{int(L>0.5)} G{int(g>0.5)}", 92, self.COLORS["WHITE"])
+                v, w, p, L, g, bsel = act
+                draw_row("ACT:", f"v{v:+.2f} w{w:+.2f} P{int(p>0.5)} L{int(L>0.5)} G{int(g>0.5)} B{bsel:+.2f}", 92, self.COLORS["WHITE"])
 
             # --- 4) Field Visualization: FOV cone + AIM/MOVE lines ---
             cone_len = 40.0

@@ -80,8 +80,10 @@ def _is_launch_legal(env: Any, robot: Any) -> bool:
     return False
 
 
-def _is_shot_ready(env: Any, robot: Any) -> bool:
-    if not _is_launch_legal(env, robot):
+def _is_shot_ready(env: Any, robot: Any, _cached_legal: bool | None = None) -> bool:
+    # Accept pre-computed legality result to avoid a second geometry call per step.
+    is_legal = _cached_legal if _cached_legal is not None else _is_launch_legal(env, robot)
+    if not is_legal:
         return False
 
     gx, gy = _goal_pos_for_robot(env, robot)
@@ -122,6 +124,11 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
     robot = env.state.robots[env.controlled_robot_idx]
     reward = 0.0
 
+    # Step-local legality cache: compute once, reuse for enter_launch, enter_shot_ready,
+    # and ready_zone checks below — avoids 2–3 redundant geometry calls per step.
+    # Only relevant when carrying; skip when empty to avoid unnecessary geometry work.
+    _cached_legal = _is_launch_legal(env, robot) if len(robot.artifacts_held) > 0 else False
+
     # Helper: compute positive deltas for counters
     def _delta_counter(attr: str) -> float:
         prev_attr = f"_prev_{attr}"
@@ -144,9 +151,13 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
     held_count = int(len(robot.artifacts_held))
     prev_held = int(getattr(env, "_prev_artifacts_held", 0))
 
-    # Carry urgency: scales goal-seeking rewards by held count (0,1→1.0, 2→2.5, 3→5.0)
+    # Carry urgency: scales goal-seeking rewards by held count (0,1→1.0, 2→1.5, 3→2.0)
     # Applied to: orientation_target, approach_target, carry_step, ready_zone
-    _CARRY_URGENCY = (1.0, 1.0, 2.5, 5.0)
+    # NOTE: carry_step=0.20 already makes camping net-negative at urgency=1.0 (-0.03/step).
+    # Urgency adds proportional pressure when loaded but must stay moderate enough that
+    # a random early-training policy can still discover the shoot reward (3-ball = 0.40/step,
+    # not 1.00/step). Values (2.5, 5.0) caused entropy drift at ent_coef=0.005 over long runs.
+    _CARRY_URGENCY = (1.0, 1.0, 1.5, 2.0)
     carry_urgency = _CARRY_URGENCY[min(held_count, 3)]
 
     # Score delta - DISABLED in V5 (redundant + delayed credit assignment)
@@ -285,18 +296,35 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
         ramp_fill = ramp_r.count()
         if motif_str:
             expected_full = motif_str * 3      # e.g. "PGP" → "PGPPGPPGP"
-            # Remaining slots = from current ramp fill up to ramp fill + inventory (next to be placed)
-            held_after = len(robot.artifacts_held)
-            remaining_needed = set(expected_full[ramp_fill: ramp_fill + held_after + 1])
-        else:
-            remaining_needed = set()
-        for a in newly_picked:
-            color_char = "P" if a.color == ArtifactColor.PURPLE else "G"
-            if color_char in remaining_needed:
-                reward += correct_pickup_w
-                if DEBUG:
-                    print(f"[REWARD] CORRECT COLOR PICKUP: +{correct_pickup_w} "
-                          f"(got {a.color.value}, needed in {remaining_needed})")
+            # Compute per-color deficit: how many of each color are needed in the next
+            # MAX_HOLD slots of the pattern, minus what was ALREADY held before this pickup.
+            # This avoids the set-based approach that becomes {'P','G'} for mixed motifs.
+            _MAX_HOLD = 3
+            window_end = min(ramp_fill + _MAX_HOLD, len(expected_full))
+            needed_window = expected_full[ramp_fill:window_end]
+            need_P = needed_window.count("P")
+            need_G = needed_window.count("G")
+            # Subtract colors already in hand BEFORE this pickup step
+            prev_held_arts = robot.artifacts_held[:-d_held]  # held before new pickups
+            for held_art in prev_held_arts:
+                if held_art.color == ArtifactColor.PURPLE:
+                    need_P = max(0, need_P - 1)
+                else:
+                    need_G = max(0, need_G - 1)
+            # Reward each new pickup that fills a remaining deficit (consume deficit as we go)
+            for a in newly_picked:
+                if a.color == ArtifactColor.PURPLE and need_P > 0:
+                    reward += correct_pickup_w
+                    need_P -= 1
+                    if DEBUG:
+                        print(f"[REWARD] CORRECT COLOR PICKUP: +{correct_pickup_w} "
+                              f"(got PURPLE, deficit P={need_P+1} G={need_G})")
+                elif a.color != ArtifactColor.PURPLE and need_G > 0:
+                    reward += correct_pickup_w
+                    need_G -= 1
+                    if DEBUG:
+                        print(f"[REWARD] CORRECT COLOR PICKUP: +{correct_pickup_w} "
+                              f"(got GREEN, deficit P={need_P} G={need_G+1})")
 
     env._prev_artifacts_held = cur_held
 
@@ -315,12 +343,12 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
             reward -= carry_step_pen * carry_urgency
 
         if enter_launch_bonus != 0.0:
-            if _is_launch_legal(env, robot) and not bool(getattr(env, "_carrycycle_enter_launch_paid", False)):
+            if _cached_legal and not bool(getattr(env, "_carrycycle_enter_launch_paid", False)):
                 reward += enter_launch_bonus
                 env._carrycycle_enter_launch_paid = True
 
         if enter_ready_bonus != 0.0:
-            if _is_shot_ready(env, robot) and not bool(getattr(env, "_carrycycle_enter_ready_paid", False)):
+            if _is_shot_ready(env, robot, _cached_legal) and not bool(getattr(env, "_carrycycle_enter_ready_paid", False)):
                 reward += enter_ready_bonus
                 env._carrycycle_enter_ready_paid = True
     else:
@@ -330,7 +358,7 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
 
     # Ready zone - magnetic reward for staying in launch zone with artifacts, urgency-scaled
     ready_zone_w = float(getattr(w, "ready_zone", 0.0))
-    in_legal_zone = cur_held > 0 and _is_launch_legal(env, robot)
+    in_legal_zone = cur_held > 0 and _cached_legal
     if ready_zone_w != 0.0 and in_legal_zone:
         reward += ready_zone_w * carry_urgency
 
@@ -400,6 +428,22 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
                 print(f"[REWARD] PATTERN MATCH GAIN: +{pattern_scored_w * d_pattern} "
                       f"(matches {prev_pattern_matches} → {cur_pattern_matches})")
         env._prev_pattern_matches = cur_pattern_matches
+
+    # Shot color match/miss - immediate reward for correct ball selection at fire time.
+    # hero_shot_color_match/miss are set by interactions.py for classified shots only
+    # (not overflow, not fouls).  Uses _delta_counter which auto-updates _prev_*.
+    d_color_match = _delta_counter("hero_shot_color_match")
+    d_color_miss  = _delta_counter("hero_shot_color_miss")
+    color_match_w = float(getattr(w, "shot_color_match", 0.0))
+    color_miss_w  = float(getattr(w, "shot_color_miss", 0.0))
+    if d_color_match > 0.0 and color_match_w != 0.0:
+        reward += color_match_w * d_color_match
+        if DEBUG:
+            print(f"[REWARD] SHOT COLOR MATCH: +{color_match_w * d_color_match}")
+    if d_color_miss > 0.0 and color_miss_w != 0.0:
+        reward -= color_miss_w * d_color_miss
+        if DEBUG:
+            print(f"[REWARD] SHOT COLOR MISS: -{color_miss_w * d_color_miss}")
 
     # Penalties - sparse (illegal, foul) and dense (stuck, spin, proximity)
     illegal_w = float(getattr(w, "illegal_throw", 0.0))

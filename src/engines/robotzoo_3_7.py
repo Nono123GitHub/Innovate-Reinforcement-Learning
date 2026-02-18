@@ -83,6 +83,9 @@ class EpisodeState:
     hero_major_foul_g418: int = 0
     hero_major_foul_g417: int = 0
     hero_major_foul_g416: int = 0   # illegal throw that scored (mask prevents; should stay 0)
+    # Shot color selection telemetry: counts classified shots by color correctness
+    hero_shot_color_match: int = 0  # fired ball color matched expected motif slot
+    hero_shot_color_miss: int = 0   # fired ball color did not match expected motif slot
 
     # Previous counters for reward deltas (set by DecodeEnv._init_prev_hero_counters())
     _prev_hero_stuck_steps: float = 0.0
@@ -140,6 +143,8 @@ class EpisodeState:
         self.hero_major_foul_g418 = 0
         self.hero_major_foul_g417 = 0
         self.hero_major_foul_g416 = 0
+        self.hero_shot_color_match = 0
+        self.hero_shot_color_miss = 0
         self._prev_leave_earned = False
 
 
@@ -206,7 +211,7 @@ class DecodeEnv(gym.Env):
         #   [0] move      [-1,1]  forward/back thrust
         #   [1] turn      [-1,1]  rotational thrust
         #   [2] pickup    [-1,1]  > 0.0 = pick up nearest artifact
-        #   [3] launch    [-1,1]  > 0.5 = fire (masked by ActionMaskWrapper)
+        #   [3] launch    [-1,1]  > 0.2 = fire (masked by ActionMaskWrapper)
         #   [4] push_gate [-1,1]  > 0.5 = push own gate (masked by ActionMaskWrapper)
         #   [5] ball_sel  [-1,1]  selects which held ball to fire:
         #                         [-1,-0.33) = slot 0, [-0.33,+0.33] = slot 1, (+0.33,+1] = slot 2
@@ -422,24 +427,28 @@ class DecodeEnv(gym.Env):
         launch_cmds = [False] * n
         push_gate_cmds = [False] * n
         ball_select_cmds = [0] * n
-        # Require the agent to push the "button" harder (e.g. > 0.5).
-        # Since initialization is N(0,1), > 0.5 happens only ~30% of time, reducing initial spam.
+        # Launch uses a lower trigger (>0.2) to avoid deterministic dead-zones
+        # where policy means stay below 0.5 and never fire.
         for i, r in enumerate(robots):
             move_input, turn_input = float(per_actions[i][0]), float(per_actions[i][1])
             pickup_cmds[i] = float(per_actions[i][2]) > 0.0
-            launch_cmds[i] = float(per_actions[i][3]) > 0.5
+            launch_cmds[i] = float(per_actions[i][3]) > 0.2
             push_gate_cmds[i] = float(per_actions[i][4]) > 0.5
 
             # Ball selection: map action[5] in [-1,1] → slot index [0, len(held)-1].
-            # [-1,-0.33)=slot 0, [-0.33,+0.33]=slot 1, (+0.33,+1]=slot 2
+            # Fixed thresholds keep semantics stable regardless of inventory size.
+            # Variable-n_held mapping shifts bin boundaries and confuses policy learning.
+            # <-0.33 → slot 0, [-0.33, +0.33] → slot 1, >+0.33 → slot 2
+            # then clamp to [0, n_held-1] if fewer balls are held.
             raw_sel = float(per_actions[i][5])
             n_held = len(r.artifacts_held)
-            if n_held == 0:
-                ball_select_cmds[i] = 0
+            if raw_sel < -0.33:
+                slot = 0
+            elif raw_sel <= 0.33:
+                slot = 1
             else:
-                t = (raw_sel + 1.0) / 2.0        # map [-1,1] → [0,1]
-                idx = int(t * n_held)             # [0, n_held]
-                ball_select_cmds[i] = min(idx, n_held - 1)
+                slot = 2
+            ball_select_cmds[i] = min(slot, max(0, n_held - 1))
 
             r.desired_v = move_input * cfg.physics.MOVE_SPEED
             r.desired_w = turn_input * cfg.physics.TURN_SPEED
@@ -544,7 +553,9 @@ class DecodeEnv(gym.Env):
 
         if self.state.period not in (GamePeriod.TRANSITION, GamePeriod.ENDED):
             for i, r in enumerate(robots):
-                self._apply_interactions(i, r, pickup_cmds[i], launch_cmds[i], push_gate_cmds[i], ball_select_cmds[i])
+                # Fast guard: skip dict allocation + interaction logic when robot is idle.
+                if pickup_cmds[i] or launch_cmds[i] or push_gate_cmds[i]:
+                    self._apply_interactions(i, r, pickup_cmds[i], launch_cmds[i], push_gate_cmds[i], ball_select_cmds[i])
 
         for gate in (self.state.red_gate, self.state.blue_gate):
             if gate.cooldown_remaining > 0:
@@ -599,7 +610,20 @@ class DecodeEnv(gym.Env):
             (self.state.period == GamePeriod.ENDED and self.state.post_match_settling_complete)
             or (self.rl_auto_only and self.state.period == GamePeriod.TELEOPERATED)
         )
-        return self._get_obs(), self._calculate_reward(), terminated, False, self._get_info()
+        # On non-terminal steps return a minimal dict (3 cheap state reads).
+        # Full info is built only when the episode ends so callbacks/eval get the complete
+        # payload.  Gated on terminated OR truncated so wrapper-imposed time limits
+        # (truncated=True) also receive the full terminal info.
+        truncated = False
+        if terminated or truncated:
+            step_info = self._get_info()
+        else:
+            step_info = {
+                "red_score": self.state.red_score,
+                "blue_score": self.state.blue_score,
+                "time": self.state.time_elapsed,
+            }
+        return self._get_obs(), self._calculate_reward(), terminated, truncated, step_info
 
     def _apply_interactions(self, robot_idx, r, pickup_cmd, launch_cmd, push_gate_cmd, ball_select_idx: int = 0):
         # Interaction logic extracted to src/interactions.py (and src/fouls.py for diagnostics)
@@ -633,6 +657,8 @@ class DecodeEnv(gym.Env):
         self.hero_major_foul_g418 += int(inc.get("hero_major_foul_g418", 0))
         self.hero_major_foul_g417 += int(inc.get("hero_major_foul_g417", 0))
         self.hero_major_foul_g416 += int(inc.get("hero_major_foul_g416", 0))
+        self.hero_shot_color_match += int(inc.get("hero_shot_color_match", 0))
+        self.hero_shot_color_miss += int(inc.get("hero_shot_color_miss", 0))
 
 
     def _assess_auto_pattern_end_of_auto(self):

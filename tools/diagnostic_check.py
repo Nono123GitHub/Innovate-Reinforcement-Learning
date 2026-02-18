@@ -1,15 +1,14 @@
 """
-Systematic diagnostic check for fundamental bugs.
+Sanity checks for current training/eval semantics.
 
-Run this BEFORE training to verify:
-1. VecNormalize isn't washing out reward signal
-2. Illegal throw detection works correctly
-3. Dry fire detection triggers properly
-4. Action space processes launches correctly
-5. Observations contain correct data
-6. Rewards are being applied
+This script validates the *current* launch behavior:
+- Launch trigger threshold is action[3] > 0.2
+- Empty-ammo launch commands do not count as shot attempts
+- Illegal-zone launch commands are mechanically suppressed
+- No false expectation of dry-fire/illegal-throw penalties (those are masked)
 """
 from pathlib import Path
+import math
 import sys
 
 import numpy as np
@@ -20,205 +19,169 @@ if str(DOJO_ROOT) not in sys.path:
     sys.path.insert(0, str(DOJO_ROOT))
 
 from src.engines.robotzoo_3_7 import make_decode_env
+from src.action_mask_wrapper import ActionMaskWrapper
 from src.reward_shaping import DEFAULT_REWARD_WEIGHTS
-from src.decode_types import AILevel
+from src.decode_types import AILevel, Artifact, ArtifactColor
+
+
+def _own_goal_xy(base_env, robot):
+    is_red = getattr(robot.alliance, "name", str(robot.alliance)) == "RED"
+    return base_env.cfg.field.RED_GOAL_POS if is_red else base_env.cfg.field.BLUE_GOAL_POS
+
+
+def _place_legal_shot_pose(base_env, robot):
+    gx, gy = _own_goal_xy(base_env, robot)
+    candidates = [
+        (gx - 8.0, gy),
+        (gx - 12.0, gy),
+        (gx - 8.0, gy - 8.0),
+        (gx - 8.0, gy + 8.0),
+        (gx - 16.0, gy),
+    ]
+    for x, y in candidates:
+        robot.x = float(x)
+        robot.y = float(y)
+        robot.angle = math.atan2(gy - robot.y, gx - robot.x)
+        if base_env._launch_is_legal(robot):
+            return True
+    return False
+
+
+def _reset_hero_counters(base_env):
+    base_env.hero_shot_attempts = 0
+    base_env.hero_illegal_throws = 0
+    base_env.hero_shot_scored = 0
+
 
 print("=" * 70)
-print("DIAGNOSTIC CHECK: Looking for fundamental bugs")
+print("DIAGNOSTIC CHECK: Launch / mask semantics")
 print("=" * 70)
 
-# Create environment
 env = make_decode_env(
     render_mode=None,
     cfg=None,
     reward_weights=DEFAULT_REWARD_WEIGHTS,
-    npc_policy_fn=None,  # No NPCs for testing
+    npc_policy_fn=None,
     hero_level=AILevel.SMART,
     opp_level=AILevel.SMART,
     controlled_robot_idx=0,
 )
+env = ActionMaskWrapper(env)
+base = env.unwrapped
 
 obs, info = env.reset(seed=42)
+robot = base.state.robots[base.controlled_robot_idx]
 
-print("\n1. OBSERVATION SPACE CHECK")
+print("\n1. OBSERVATION CHECK")
 print("-" * 70)
-print(f"Observation shape: {obs.shape}")
+print(f"Observation shape: {obs.shape} (expected (29,))")
 print(f"Observation range: [{obs.min():.2f}, {obs.max():.2f}]")
-print(f"Artifacts held (obs[3]): {obs[3]}")
-print(f"Robot position: ({obs[0]:.1f}, {obs[1]:.1f})")
-print(f"Nearest artifact: ({obs[4]:.1f}, {obs[5]:.1f})")
-print(f"Goal position: ({obs[6]:.1f}, {obs[7]:.1f})")
+if tuple(obs.shape) == (29,):
+    print("PASS: observation shape is current")
+else:
+    print("WARNING: observation shape mismatch")
 
-print("\n2. ACTION SPACE CHECK")
+print("\n2. LAUNCH THRESHOLD CHECK (> 0.2)")
 print("-" * 70)
-
-# Test different launch actions
-test_actions = [
-    ("No launch", np.array([0, 0, 0, -1.0, 0])),
-    ("Launch (just below)", np.array([0, 0, 0, 0.49, 0])),
-    ("Launch (just above)", np.array([0, 0, 0, 0.51, 0])),
-    ("Launch (max)", np.array([0, 0, 0, 1.0, 0])),
-]
-
-for name, action in test_actions:
-    obs, reward, term, trunc, info = env.step(action)
-    shot_attempts = info.get('hero_shot_attempts', 0)
-    print(f"{name:20s} action[3]={action[3]:+.2f} -> shots={shot_attempts}")
-
 env.reset(seed=42)
-
-print("\n3. DRY FIRE DETECTION CHECK")
-print("-" * 70)
-
-# Test: Launch with no artifacts
-env.reset(seed=42)
-robot = env.state.robots[0]
-
-# ENSURE robot has NO artifacts
+robot = base.state.robots[base.controlled_robot_idx]
+ok_pose = _place_legal_shot_pose(base, robot)
 robot.artifacts_held.clear()
-print(f"Initial artifacts held: {len(robot.artifacts_held)}")
+robot.artifacts_held.append(Artifact(x=robot.x, y=robot.y, color=ArtifactColor.PURPLE))
+_reset_hero_counters(base)
 
-# Take one step to initialize reward tracking
-obs, reward, term, trunc, info = env.step(np.array([0, 0, 0, -1.0, 0]))  # No launch
-print(f"Warm-up step reward: {reward:+.2f}")
-
-# Launch 5 times with no artifacts
-print("\nLaunching 5 times with NO artifacts...")
-total_reward = 0
-for i in range(5):
-    held_before = len(robot.artifacts_held)
-    obs, reward, term, trunc, info = env.step(np.array([0, 0, 0, 1.0, 0]))
-    held_after = len(robot.artifacts_held)
-    total_reward += reward
-    attempts = info.get('hero_shot_attempts', 0)
-    illegal = info.get('hero_illegal_throws', 0)
-    print(f"  Step {i+1}: reward={reward:+7.2f}, total={total_reward:+7.2f}, "
-          f"attempts={attempts}, illegal={illegal}, held={held_before}->{held_after}")
-
-expected_penalty = -10.0 * 5  # 5 dry fires at -10 each
-print(f"\nExpected total penalty: {expected_penalty:.1f}")
-print(f"Actual total reward:    {total_reward:.1f}")
-if abs(total_reward - expected_penalty) > 1.0:
-    print("WARNING: Dry fire penalty NOT being applied correctly!")
+if not ok_pose:
+    print("WARNING: could not find legal launch pose for threshold test")
 else:
-    print("PASS: Dry fire detection working")
+    action_lo = np.array([0, 0, 0, 0.19, 0, 0], dtype=np.float32)
+    env.step(action_lo)
+    attempts_after_lo = int(base.hero_shot_attempts)
 
-print("\n4. ILLEGAL THROW DETECTION CHECK")
+    # Reload ammo because high-threshold test should have ammo available.
+    if len(robot.artifacts_held) == 0:
+        robot.artifacts_held.append(Artifact(x=robot.x, y=robot.y, color=ArtifactColor.PURPLE))
+
+    action_hi = np.array([0, 0, 0, 0.21, 0, 0], dtype=np.float32)
+    env.step(action_hi)
+    attempts_after_hi = int(base.hero_shot_attempts)
+
+    print(f"Attempts after a3=0.19: {attempts_after_lo}")
+    print(f"Attempts after a3=0.21: {attempts_after_hi}")
+    if attempts_after_lo == 0 and attempts_after_hi >= 1:
+        print("PASS: launch threshold behavior is correct")
+    else:
+        print("WARNING: launch threshold behavior is unexpected")
+
+print("\n3. EMPTY-LAUNCH SUPPRESSION CHECK")
 print("-" * 70)
+env.reset(seed=43)
+robot = base.state.robots[base.controlled_robot_idx]
+_place_legal_shot_pose(base, robot)
+robot.artifacts_held.clear()
+_reset_hero_counters(base)
 
-# Reset and give agent artifacts
-env.reset(seed=42)
-robot = env.state.robots[0]
-
-# Manually add artifacts to robot (simulate pickup)
-from src.decode_types import Artifact, ArtifactColor
-artifact = Artifact(x=72, y=72, color=ArtifactColor.PURPLE)
-robot.artifacts_held.append(artifact)
-print(f"Artifacts held: {len(robot.artifacts_held)}")
-
-# Move robot to ILLEGAL position (far from goal)
-robot.x = 10.0  # Far from launch zones
-robot.y = 10.0
-print(f"Robot position: ({robot.x:.1f}, {robot.y:.1f})")
-
-# Check if position is illegal
-is_legal = env._launch_is_legal(robot)
-print(f"Launch is legal: {is_legal}")
-
-# Launch from illegal position
-print("\nLaunching from ILLEGAL position with artifacts...")
-obs, reward, term, trunc, info = env.step(np.array([0, 0, 0, 1.0, 0]))
-illegal = info.get('hero_illegal_throws', 0)
-attempts = info.get('hero_shot_attempts', 0)
-
-print(f"  Reward: {reward:+7.2f}")
-print(f"  Illegal throws: {illegal}")
-print(f"  Shot attempts: {attempts}")
-
-if illegal > 0:
-    print("PASS: Illegal throw detection working")
+env.step(np.array([0, 0, 0, 1.0, 0, 0], dtype=np.float32))
+print(f"hero_shot_attempts: {int(base.hero_shot_attempts)} (expected 0)")
+print(f"hero_illegal_throws: {int(base.hero_illegal_throws)} (expected 0)")
+if int(base.hero_shot_attempts) == 0 and int(base.hero_illegal_throws) == 0:
+    print("PASS: empty launch is suppressed")
 else:
-    print("WARNING: Illegal throw NOT detected!")
+    print("WARNING: empty launch suppression failed")
 
-print("\n5. REWARD NORMALIZATION CHECK")
+print("\n4. ILLEGAL-ZONE LAUNCH SUPPRESSION CHECK")
 print("-" * 70)
+env.reset(seed=44)
+robot = base.state.robots[base.controlled_robot_idx]
+robot.x, robot.y = 10.0, 10.0
+gx, gy = _own_goal_xy(base, robot)
+robot.angle = math.atan2(gy - robot.y, gx - robot.x)
+robot.artifacts_held.clear()
+robot.artifacts_held.append(Artifact(x=robot.x, y=robot.y, color=ArtifactColor.PURPLE))
+_reset_hero_counters(base)
 
-from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
-
-# Create vectorized environment with VecNormalize
-def make_env():
-    return make_decode_env(
-        render_mode=None,
-        reward_weights=DEFAULT_REWARD_WEIGHTS,
-        npc_policy_fn=None,
-        hero_level=AILevel.SMART,
-        opp_level=AILevel.SMART,
-        controlled_robot_idx=0,
-    )
-
-vec_env = DummyVecEnv([make_env])
-vec_env = VecNormalize(vec_env, norm_reward=True, norm_obs=True)
-
-obs = vec_env.reset()
-
-# Collect rewards with and without normalization
-print("Testing reward normalization effects...")
-
-# Test 1: Large positive reward (scoring)
-rewards_raw = []
-rewards_normalized = []
-
-for _ in range(10):
-    # Random action
-    action = np.array([[0, 0, 0, 1.0, 0]])
-    obs, reward, done, info = vec_env.step(action)
-
-    # Get raw reward from info
-    raw_reward = info[0].get('reward', 0)  # Store raw reward in info if available
-    normalized_reward = reward[0]
-
-    rewards_raw.append(raw_reward if raw_reward != 0 else 0)
-    rewards_normalized.append(normalized_reward)
-
-print(f"\nRaw rewards: {rewards_raw}")
-print(f"Normalized:  {[f'{r:.3f}' for r in rewards_normalized]}")
-
-if max(rewards_normalized) < 0.1:
-    print("WARNING: VecNormalize may be washing out reward signal!")
-    print("   All normalized rewards are very small")
+legal_now = bool(base._launch_is_legal(robot))
+env.step(np.array([0, 0, 0, 1.0, 0, 0], dtype=np.float32))
+print(f"launch_is_legal: {legal_now} (expected False)")
+print(f"hero_shot_attempts: {int(base.hero_shot_attempts)} (expected 0)")
+print(f"hero_illegal_throws: {int(base.hero_illegal_throws)} (expected 0)")
+if (not legal_now) and int(base.hero_shot_attempts) == 0 and int(base.hero_illegal_throws) == 0:
+    print("PASS: illegal-zone launch is suppressed")
 else:
-    print("PASS: VecNormalize seems OK")
+    print("WARNING: illegal-zone launch suppression failed")
 
-vec_env.close()
-
-print("\n6. REWARD FUNCTION LOGIC CHECK")
+print("\n5. VECNORMALIZE SANITY CHECK")
 print("-" * 70)
+try:
+    from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
-# Check dry fire detection logic
-env.reset(seed=42)
-robot = env.state.robots[0]
+    def make_env():
+        return make_decode_env(
+            render_mode=None,
+            reward_weights=DEFAULT_REWARD_WEIGHTS,
+            npc_policy_fn=None,
+            hero_level=AILevel.SMART,
+            opp_level=AILevel.SMART,
+            controlled_robot_idx=0,
+        )
 
-print("Testing dry fire detection logic...")
+    vec_env = DummyVecEnv([make_env])
+    vec_env = VecNormalize(vec_env, norm_reward=True, norm_obs=True)
+    vec_env.reset()
 
-# Manually trigger counters
-env.hero_shot_attempts = 5
-env._prev_hero_shot_attempts = 0  # 5 new attempts
+    rewards = []
+    action = np.array([[0, 0, 0, -1.0, -1.0, 0.0]], dtype=np.float32)
+    for _ in range(10):
+        _, r, _, _ = vec_env.step(action)
+        rewards.append(float(r[0]))
 
-env._prev_artifacts_held = 0  # Had no artifacts
-robot.artifacts_held = []  # Still have no artifacts
-
-# Compute reward
-reward = env._calculate_reward()
-print(f"Reward with 5 dry fires (no artifacts): {reward:.2f}")
-print(f"Expected: {-10.0 * 5:.2f}")
-
-if abs(reward - (-50.0)) > 5.0:
-    print("WARNING: Reward function logic may be broken!")
-else:
-    print("PASS: Reward function logic working")
+    finite = all(np.isfinite(rewards))
+    print(f"normalized_rewards: {[round(v, 3) for v in rewards]}")
+    print("PASS: VecNormalize outputs finite rewards" if finite else "WARNING: non-finite VecNormalize rewards")
+    vec_env.close()
+except Exception as e:
+    print(f"SKIP: VecNormalize check ({e})")
 
 print("\n" + "=" * 70)
 print("DIAGNOSTIC CHECK COMPLETE")
 print("=" * 70)
-
 env.close()

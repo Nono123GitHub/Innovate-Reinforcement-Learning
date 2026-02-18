@@ -133,19 +133,9 @@ def main() -> None:
 
         resume = input("Resume from last checkpoint? (y/n, default n): ").lower() == 'y'
 
-        # Opponent level
-        print("\nOpponent AI Level:")
-        print("  [1] BASIC  - Easy opponents")
-        print("  [2] SMART  - Medium opponents (default)")
-        print("  [3] EXPERT - Hard opponents")
-        opp_choice = input("Enter choice (1-3, default 2): ").strip()
-        
-        if opp_choice == "1":
-            opp_level = AILevel.BASIC
-        elif opp_choice == "3":
-            opp_level = AILevel.EXPERT
-        else:
-            opp_level = AILevel.SMART
+        # Fair-training policy: keep opponents at EXPERT.
+        opp_level = AILevel.EXPERT
+        print("\nOpponent AI Level: EXPERT (locked for fair training)")
 
         # Import and run training
         try:

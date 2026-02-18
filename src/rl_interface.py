@@ -110,6 +110,8 @@ def get_obs(env) -> np.ndarray:
 
     # --- Pattern matches (index 20) ---
     pattern_matches = float(ramp.count_pattern_matches(env.state.motif))
+    # Cache for get_info() which is called later in the same step — avoids a redundant call.
+    env._step_pattern_matches = pattern_matches
 
     # === NEW FEATURES (indices 21-27) ===
 
@@ -247,13 +249,22 @@ def get_info(env) -> Dict[str, Any]:
     info["hero_major_foul_g418"] = float(getattr(env, "hero_major_foul_g418", 0.0))
     info["hero_major_foul_g417"] = float(getattr(env, "hero_major_foul_g417", 0.0))
     info["hero_major_foul_g416"] = float(getattr(env, "hero_major_foul_g416", 0.0))
+    # Shot color selection telemetry
+    info["hero_shot_color_match"] = float(getattr(env, "hero_shot_color_match", 0.0))
+    info["hero_shot_color_miss"]  = float(getattr(env, "hero_shot_color_miss",  0.0))
 
     # Pattern matching metrics (for TensorBoard + dashboard)
     robot = env.state.robots[env.controlled_robot_idx]
     is_red = robot.alliance == Alliance.RED
     ramp = env.state.red_ramp if is_red else env.state.blue_ramp
-    motif = env.state.motif
-    info["hero_pattern_matches"] = float(ramp.count_pattern_matches(motif)) if motif else 0.0
+    # Reuse the value cached by get_obs() earlier in the same step (get_obs is called first
+    # in step()'s return tuple). Falls back to a fresh call if the cache is absent.
+    # NOTE: getattr's 3rd arg evaluates eagerly — use explicit conditional for lazy fallback.
+    _cached_pm = getattr(env, "_step_pattern_matches", None)
+    info["hero_pattern_matches"] = float(
+        _cached_pm if _cached_pm is not None
+        else (ramp.count_pattern_matches(env.state.motif) if env.state.motif else 0.0)
+    )
     info["hero_ramp_count"] = float(ramp.count())
 
     return info

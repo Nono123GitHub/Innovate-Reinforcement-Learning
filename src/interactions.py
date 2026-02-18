@@ -16,7 +16,7 @@ from typing import Any, Dict, Tuple, Optional
 import numpy as np
 
 from src import fouls
-from src.decode_types import Alliance, GamePeriod, Artifact, Robot, GameState, Config
+from src.decode_types import Alliance, ArtifactColor, GamePeriod, Artifact, Robot, GameState, Config
 
 
 def move_artifact_to_tunnel(state: GameState, cfg: Config, np_random: Any, artifact: Artifact, scoring_alliance: Alliance) -> None:
@@ -135,6 +135,9 @@ def apply_interactions(
         "hero_major_foul_g418": 0,   # throw landed on ramp
         "hero_major_foul_g417": 0,   # pushed opponent gate
         "hero_major_foul_g416": 0,   # illegal throw that scored (mask prevents; should stay 0)
+        # Shot color selection (classified shots only; overflow/fouls excluded)
+        "hero_shot_color_match": 0,
+        "hero_shot_color_miss": 0,
     }
 
     robot: Robot = state.robots[robot_idx]
@@ -327,6 +330,20 @@ def apply_interactions(
                 if not ramp.is_full():
                     art.classified = True
                     art.overflow = False
+                    # Shot color match/miss: compare fired ball to expected motif slot.
+                    # ramp.count() is the pre-append index = the slot this ball occupies.
+                    if robot_idx == controlled_robot_idx:
+                        _motif = getattr(state, "motif", "")
+                        if _motif:
+                            _expected_full = _motif * 3
+                            _slot = ramp.count()  # pre-append
+                            if _slot < len(_expected_full):
+                                _expected_char = _expected_full[_slot]
+                                _color_match = (art.color == ArtifactColor.PURPLE) == (_expected_char == "P")
+                                if _color_match:
+                                    inc["hero_shot_color_match"] += 1
+                                else:
+                                    inc["hero_shot_color_miss"] += 1
                     ramp.artifacts.append(art)
                     if robot_idx == controlled_robot_idx:
                         inc["hero_launch_points"] += int(cfg.scoring.CLASSIFIED_POINTS)

@@ -67,10 +67,15 @@ def make_decode_vec_env(
     norm_reward: bool = True,
     clip_obs: float = 10.0,
     action_masking: bool = False,
+    fast_opponents: bool = False,
 ):
     """Factory for SB3 VecEnv + optional VecNormalize.
 
     action_masking: If True, block launch unless shot-ready (ammo + legal zone + range + aim).
+    fast_opponents: If True, override opp_level with AILevel.RANDOM for all NPC opponents.
+                    Recommended for training — eliminates the expensive candidate-search
+                    geometry loop in scripted_ai (~4.5× throughput gain). Use opp_level
+                    for eval/demo where opponent quality matters.
     """
     try:
         from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
@@ -78,6 +83,8 @@ def make_decode_vec_env(
         raise RuntimeError("stable-baselines3>=2.0.0 required for make_decode_vec_env()")
 
     n_envs = int(n_envs)
+
+    _train_opp_level = AILevel.RANDOM if fast_opponents else opp_level
 
     def _make_thunk(rank: int):
         def _init():
@@ -88,7 +95,7 @@ def make_decode_vec_env(
                 rl_auto_only=rl_auto_only,
                 npc_policy_fn=npc_policy_fn,
                 hero_level=hero_level,
-                opp_level=opp_level,
+                opp_level=_train_opp_level,
                 controlled_robot_idx=controlled_robot_idx,
             )
 

@@ -13,11 +13,11 @@ Sections:
   F. Technical Details - Run configuration, artifacts, confidence intervals
 
 Run:
-  python evaluate_new.py
-  python evaluate_new.py --refresh-baseline   # force regenerate baseline
-  python evaluate_new.py --quick               # fewer RL episodes (20) for a fast check
-  python evaluate_new.py --no-videos           # skip video recording
-  python evaluate_new.py --tensorboard         # log results to TensorBoard
+  python evaluate.py                      # full evaluation (100 RL episodes by default)
+  python evaluate.py --refresh-baseline   # force regenerate baseline
+  python evaluate.py --quick              # fewer RL episodes (20) for a fast check
+  python evaluate.py --no-videos          # skip video recording
+  python evaluate.py --tensorboard        # log results to TensorBoard
 """
 from __future__ import annotations
 
@@ -117,7 +117,7 @@ _KNOB_MAP: List[Tuple[List[str], List[str], str]] = [
      ["held_gain", "approach_target"], "pickup behavior"),
     (["leave", "not finishing", "PRODUCTIVITY: LEAVE", "leave_count"],
      ["leave_earned"], "leave incentive"),
-    (["tries", "attempt", "not attempting", "PRODUCTIVITY: TRIES", "shot_attempts"], 
+    (["tries", "shot attempts", "not attempting", "PRODUCTIVITY: TRIES", "shot_attempts"], 
      ["shot_attempt"], "shot attempts"),
     (["convert", "not converting", "STRATEGY: convert", "convert_ratio"], 
      ["shot_scored", "shot_attempt", "enter_shot_ready"], "conversion efficiency"),
@@ -129,11 +129,11 @@ _KNOB_MAP: List[Tuple[List[str], List[str], str]] = [
     (["carry", "urgency", "holding", "slow_score"],
      ["carry_step", "enter_launch_legal", "enter_shot_ready"], "carry urgency"),
     (["overflow"], 
-     ["score_delta"], "overflow scoring"),
+     ["shot_scored", "enter_shot_ready"], "overflow scoring"),
     (["pattern"],
      ["correct_color_pickup", "pattern_match_scored"], "pattern matching"),
     (["classified"], 
-     ["score_delta"], "classified scoring"),
+     ["shot_scored", "enter_shot_ready"], "classified scoring"),
     (["goals_pct", "accuracy"], 
      ["shot_scored", "enter_shot_ready"], "shot accuracy"),
 ]
@@ -265,6 +265,9 @@ def compute_extended_metrics(
     # Shooting metrics
     add_metric("Shot Attempts", "hero_shot_attempts", "Shooting", higher_is_better=True)
     add_metric("Shots Scored", "hero_shot_scored", "Shooting", higher_is_better=True)
+    add_metric("Shot Color Match", "hero_shot_color_match", "Shooting", higher_is_better=True)
+    add_metric("Shot Color Miss", "hero_shot_color_miss", "Shooting", higher_is_better=False)
+    add_metric("Shot Color Acc %", "hero_shot_color_acc", "Shooting", higher_is_better=True, multiplier=100.0)
     add_metric("Hero Launch Points", "hero_launch_points", "Shooting", higher_is_better=True)
     add_metric("Hero Score/Attempt", "hero_score_per_attempt", "Shooting", higher_is_better=True)
     add_metric("Hero Points/Score", "hero_points_per_score", "Shooting", higher_is_better=True)
@@ -436,10 +439,10 @@ def compute_suggested_changes(
         changes.append(SuggestedChange(
             priority=priority,
             metric_name="Illegal Throws",
-            knobs=["illegal_throw"],
-            current_values={k: current_weights.get(k, 0) for k in ["illegal_throw"]},
+            knobs=[],
+            current_values={},
             intensity="+++",
-            rationale=f"{cheat_details['illegal_throws_count']} episodes with illegal throws; penalty not deterring",
+            rationale=f"{cheat_details['illegal_throws_count']} episodes with illegal throws; investigate mask/launch legality path",
         ))
         priority += 1
     
@@ -463,8 +466,8 @@ def compute_suggested_changes(
             changes.append(SuggestedChange(
                 priority=priority,
                 metric_name="Foul Points",
-                knobs=["contact_foul"],
-                current_values={k: current_weights.get(k, 0) for k in ["contact_foul"]},
+                knobs=["minor_foul", "major_foul"],
+                current_values={k: current_weights.get(k, 0) for k in ["minor_foul", "major_foul"]},
                 intensity=intensity,
                 rationale=f"Fouls {foul_metric.rl_value:.1f} vs baseline {foul_metric.base_value:.1f} ({foul_metric.rl_value/max(0.1, foul_metric.base_value):.1f}× baseline)",
             ))
@@ -1043,7 +1046,7 @@ def build_comprehensive_report(
     if cheat_details["has_violations"] or cheat_details["has_warnings"]:
         lines.append("**Issues to fix:**")
         if cheat_details["illegal_throws_count"] > 0:
-            lines.append(f"1. **Fix illegal throws** ({cheat_details['illegal_throws_count']} episodes) - increase `illegal_throw` penalty")
+            lines.append(f"1. **Fix illegal throws** ({cheat_details['illegal_throws_count']} episodes) - inspect mask/launch legality path")
         if cheat_details["teleport_count"] > 0:
             lines.append(f"2. **Fix teleport/clipping** ({cheat_details['teleport_count']} episodes) - investigate physics")
         if cheat_details["flatline_count"] > 0:
@@ -1053,7 +1056,7 @@ def build_comprehensive_report(
     lines.append("**Next Steps:**")
     lines.append("1. Apply suggested reward changes")
     lines.append("2. Retrain for 100k-200k steps")
-    lines.append("3. Re-evaluate with `python evaluate_new.py`")
+    lines.append("3. Re-evaluate with `python evaluate.py`")
     if args.tensorboard:
         lines.append("4. View trends with `tensorboard --logdir outputs/logs/tensorboard/evaluations`")
     if delta > threshold and not cheat_details["has_violations"]:
@@ -1062,7 +1065,19 @@ def build_comprehensive_report(
     
     lines.append("---")
     lines.append("")
-    lines.append(f"*Report generated by evaluate_new.py v2.0 | Fingerprint: `{run_fp.get('sha256', 'n/a')[:12]}...` | Baseline valid: {'✅' if not baseline_stale else '❌'}*")
+    lines.append(f"*Report generated by evaluate.py v2.0 | Fingerprint: `{run_fp.get('sha256', 'n/a')[:12]}...` | Baseline valid: {'✅' if not baseline_stale else '❌'}*")
+    lines.append("")
+    lines.append("### Run Instructions")
+    lines.append("```bash")
+    lines.append("# Standard evaluation")
+    lines.append("python evaluate.py --quick --no-videos")
+    lines.append("")
+    lines.append("# Enable TensorBoard logging + auto-start")
+    lines.append("python evaluate.py --quick --no-videos --tensorboard")
+    lines.append("")
+    lines.append("# Full evaluation")
+    lines.append("python evaluate.py --episodes 100 --baseline-episodes 200")
+    lines.append("```")
     
     return "\n".join(lines)
 
@@ -1252,11 +1267,17 @@ TB_PORT = 6006
 TB_URL  = f"http://localhost:{TB_PORT}/#scalars&regexInput=dojo/"
 
 
+def _supports_unicode_console() -> bool:
+    """True when stdout encoding supports unicode-rich output."""
+    enc = (getattr(sys.stdout, "encoding", None) or "").lower()
+    return "utf" in enc
+
+
 def _ensure_tensorboard() -> None:
     """Start TensorBoard in background if not already running on TB_PORT."""
     try:
         with socket.create_connection(("localhost", TB_PORT), timeout=1):
-            print(f"[TB] already running → {TB_URL}", flush=True)
+            print(f"[TB] already running -> {TB_URL}", flush=True)
             return
     except OSError:
         pass
@@ -1270,9 +1291,9 @@ def _ensure_tensorboard() -> None:
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
         subprocess.Popen(**kwargs)
-        print(f"[TB] started → {TB_URL}", flush=True)
+        print(f"[TB] started -> {TB_URL}", flush=True)
     except FileNotFoundError:
-        print("[TB] 'tensorboard' not found on PATH — start it manually", flush=True)
+        print("[TB] 'tensorboard' not found on PATH - start it manually", flush=True)
 
 
 # ---------------------------
@@ -1291,14 +1312,15 @@ def run_evaluate(args: Any) -> int:
     # Per-run videos directory (avoid RecordVideo overwrite warnings)
     run_videos_dir = run_folder / "videos"
     
-    _ensure_tensorboard()
+    if args.tensorboard:
+        _ensure_tensorboard()
     print(f"[EVALUATE] start {datetime.now().strftime(EU_DT_FMT)}", flush=True)
     print(f"[EVALUATE] model: {DEFAULT_MODEL_PATH}  vecnorm: {DEFAULT_VECNORM_PATH}", flush=True)
     
     # ======== ADD EARLY VALIDATION ========
     # Fail fast if model doesn't exist
     if not DEFAULT_MODEL_PATH.exists():
-        raise SystemExit(f"❌ Model not found: {DEFAULT_MODEL_PATH}")
+        raise SystemExit(f"[ERROR] Model not found: {DEFAULT_MODEL_PATH}")
     
     episodes = int(args.episodes)
     baseline_episodes = int(args.baseline_episodes)
@@ -1509,7 +1531,8 @@ def run_evaluate(args: Any) -> int:
         )
     
     # Console output
-    if _RICH_OK and not getattr(args, "plain", False):
+    use_rich_console = _RICH_OK and not getattr(args, "plain", False) and _supports_unicode_console()
+    if use_rich_console:
         render_rich_console(
             rl_sc=rl_sc,
             base_sc=base_sc,
@@ -1527,27 +1550,28 @@ def run_evaluate(args: Any) -> int:
         print("=" * 70, flush=True)
         
         delta = rl_sc.margin_mean - base_sc.margin_mean
-        print(f"\nHeadline: RL margin {rl_sc.margin_mean:+.1f} vs Scripted {base_sc.margin_mean:+.1f} (Δ = {delta:+.1f})", flush=True)
+        print(f"\nHeadline: RL margin {rl_sc.margin_mean:+.1f} vs Scripted {base_sc.margin_mean:+.1f} (Delta = {delta:+.1f})", flush=True)
         print(f"Win Rate: RL {rl_sc.win_rate_pct:.0f}% vs Scripted {base_sc.win_rate_pct:.0f}%", flush=True)
         
         if cheat_details["has_violations"]:
-            print(f"\n⚠️  VIOLATIONS DETECTED:", flush=True)
+            print("\n[WARN] VIOLATIONS DETECTED:", flush=True)
             if cheat_details["illegal_throws_count"] > 0:
                 print(f"   - Illegal throws: {cheat_details['illegal_throws_count']} episodes", flush=True)
             if cheat_details["teleport_count"] > 0:
                 print(f"   - Teleport: {cheat_details['teleport_count']} episodes", flush=True)
         else:
-            print(f"\n✅ No integrity violations", flush=True)
+            print("\n[OK] No integrity violations", flush=True)
         
         print(f"\nSuggested Changes:", flush=True)
         for sc in suggested_changes:
-            print(f"   {sc.priority}. {sc.metric_name} → {', '.join(sc.knobs)} ({sc.intensity})", flush=True)
+            print(f"   {sc.priority}. {sc.metric_name} -> {', '.join(sc.knobs)} ({sc.intensity})", flush=True)
         
         if args.tensorboard:
             print(f"\nTensorBoard logs saved to: {TENSORBOARD_LOG_DIR}/evaluations/{run_folder.name}", flush=True)
             print(f"View with: tensorboard --logdir outputs/logs/tensorboard/evaluations", flush=True)
         
         print(f"\nFull report: {EVALUATE_SUMMARY_MD}", flush=True)
+        print("Run instructions: python evaluate.py --quick --no-videos [--tensorboard]", flush=True)
         print(f"\nTB  {TB_URL}", flush=True)
         print("=" * 70 + "\n", flush=True)
     
@@ -1564,7 +1588,7 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python evaluate.py                    # Full evaluation
+  python evaluate.py                    # Full evaluation (100 RL episodes)
   python evaluate.py --quick            # Quick check (20 episodes)
   python evaluate.py --refresh-baseline # Regenerate baseline
   python evaluate.py --no-videos        # Skip video recording
@@ -1576,8 +1600,8 @@ Examples:
                     help="Force regenerate baseline (SCRIPTED EXPERT vs EXPERT).")
     ap.add_argument("--quick", action="store_true",
                     help="Fewer RL episodes (20) for a fast check.")
-    ap.add_argument("--episodes", type=int, default=50,
-                    help="RL evaluation episodes (default: 50).")
+    ap.add_argument("--episodes", type=int, default=100,
+                    help="RL evaluation episodes (default: 100).")
     ap.add_argument("--baseline-episodes", type=int, default=200,
                     help="Baseline episodes when generating (default: 200).")
     ap.add_argument("--seed", type=int, default=1000,

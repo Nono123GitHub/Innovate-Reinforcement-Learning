@@ -20,7 +20,7 @@ class DojoMetricsCallback(BaseCallback):
     (4_gate mirrors the push stats from PIPELINE for isolated TB filtering).
     """
 
-    def __init__(self, prefix: str = "dojo", print_freq: int = 10, tb_port: int = 6006, verbose: int = 0):
+    def __init__(self, prefix: str = "dojo", print_freq: int = 50, tb_port: int = 6006, verbose: int = 0):
         super().__init__(verbose)
         self.prefix = prefix
         self.print_freq = print_freq
@@ -66,11 +66,15 @@ class DojoMetricsCallback(BaseCallback):
             self.logger.record(f"{_o}/margin",          red - blue)
             self.logger.record(f"{_o}/score_red",       red)
             self.logger.record(f"{_o}/score_blue",      blue)
-            self.logger.record(f"{_pi}/avg_load",        float(info.get("hero_avg_load", 1.0)))
-            self.logger.record(f"{_pi}/pick_success",    float(info.get("hero_pick_success", 0)))
-            self.logger.record(f"{_pi}/shot_acc",        float(info.get("hero_shot_acc", 0)))
-            self.logger.record(f"{_pi}/launch_points",   float(info.get("hero_launch_points", 0)))
-            self.logger.record(f"{_pi}/pattern_matches", float(info.get("hero_pattern_matches", 0)))
+            self.logger.record(f"{_pi}/avg_load",          float(info.get("hero_avg_load", 1.0)))
+            self.logger.record(f"{_pi}/pick_success",      float(info.get("hero_pick_success", 0)))
+            self.logger.record(f"{_pi}/shot_acc",          float(info.get("hero_shot_acc", 0)))
+            self.logger.record(f"{_pi}/launch_points",     float(info.get("hero_launch_points", 0)))
+            self.logger.record(f"{_pi}/pattern_matches",   float(info.get("hero_pattern_matches", 0)))
+            _color_scored = info.get("hero_shot_color_match", 0) + info.get("hero_shot_color_miss", 0)
+            self.logger.record(f"{_pi}/shot_color_match",  float(info.get("hero_shot_color_match", 0)))
+            self.logger.record(f"{_pi}/shot_color_miss",   float(info.get("hero_shot_color_miss", 0)))
+            self.logger.record(f"{_pi}/shot_color_acc",    float(info.get("hero_shot_color_match", 0)) / max(1.0, _color_scored))
             self.logger.record(f"{_d}/foul_points",     float(info.get("hero_foul_points", 0)))
             self.logger.record(f"{_d}/major_fouls",     float(info.get("hero_major_fouls", 0)))
             self.logger.record(f"{_d}/minor_fouls",     float(info.get("hero_minor_fouls", 0)))
@@ -96,8 +100,10 @@ class DojoMetricsCallback(BaseCallback):
                 "scored":      float(info.get("hero_shot_scored", 0)),
                 "avg_load":    float(info.get("hero_avg_load", 1.0)),
                 "hero_pts":    float(info.get("hero_launch_points", 0)),
-                "pat_matches": float(info.get("hero_pattern_matches", 0)),
-                "ramp_count":  float(info.get("hero_ramp_count", 0)),
+                "pat_matches":      float(info.get("hero_pattern_matches", 0)),
+                "ramp_count":       float(info.get("hero_ramp_count", 0)),
+                "color_match":      float(info.get("hero_shot_color_match", 0)),
+                "color_miss":       float(info.get("hero_shot_color_miss", 0)),
                 # Discipline
                 "minor_fouls": float(info.get("hero_minor_fouls", 0)),
                 "major_fouls": float(info.get("hero_major_fouls", 0)),

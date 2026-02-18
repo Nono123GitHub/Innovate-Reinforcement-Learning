@@ -855,7 +855,7 @@ def simple_scripted_policy(
 
     # Debug Data Export
     if debug_out is not None:
-        if action[3] > 0.5:
+        if action[3] > 0.2:
             d_mode = "FIRE"
         elif st["escape_steps"] > 0:
             d_mode = "ESCAPE"  # NEW: Show when escaping

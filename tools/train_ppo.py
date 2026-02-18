@@ -34,7 +34,13 @@ except ModuleNotFoundError:
 from src.reward_shaping import RewardWeights, DEFAULT_REWARD_WEIGHTS
 
 
-def _set_npc_levels(vec_env, teammate_level: AILevel, opp_level: AILevel) -> None:
+def _set_npc_levels(
+    vec_env,
+    teammate_level: AILevel,
+    opp_level: AILevel,
+    *,
+    set_opponents: bool = True,
+) -> None:
     """Unwrap VecNormalize/DummyVecEnv layers and set ai_levels on each base env."""
     e = vec_env
     while hasattr(e, "venv"):   # unwrap VecNormalize-like
@@ -44,8 +50,9 @@ def _set_npc_levels(vec_env, teammate_level: AILevel, opp_level: AILevel) -> Non
             base = getattr(sub, "unwrapped", sub)
             if hasattr(base, "ai_levels"):
                 base.ai_levels[1] = teammate_level
-                base.ai_levels[2] = opp_level
-                base.ai_levels[3] = opp_level
+                if set_opponents:
+                    base.ai_levels[2] = opp_level
+                    base.ai_levels[3] = opp_level
 
 
 # ============================================================
@@ -76,8 +83,8 @@ TRAINING_CONFIG = {
     "rl_auto_only": True,      # Train only on AUTO + TRANSITION periods
 
     # --- PPO / GPU Config ---
-    "learning_rate": 3e-4,
-    "ent_coef": 0.02,          
+    "learning_rate": 1e-4,
+    "ent_coef": 0.005,          
     "batch_size": 1024,        # Optimized for GPU throughput
     "n_steps": 2048,           # Steps per update (required for GPU efficiency)
     "n_epochs": 10,            # PPO epochs
@@ -97,7 +104,7 @@ def train_ppo(
     seed: Optional[int] = None,
     resume: bool = False,
     teammate_level: AILevel = AILevel.SMART,
-    opp_level: AILevel = AILevel.SMART,
+    opp_level: AILevel = AILevel.EXPERT,
     reward_w: Optional[RewardWeights] = None,
     n_envs: int = 1,
 ) -> None:
@@ -114,6 +121,11 @@ def train_ppo(
     """
     reward_w = reward_w or build_reward_weights()
 
+    # Enforce fair training difficulty: opponents are always EXPERT.
+    if opp_level != AILevel.EXPERT:
+        print(f"[TRAIN] Overriding opp_level={opp_level.name} -> EXPERT (fair training policy)")
+        opp_level = AILevel.EXPERT
+
     print("=" * 60)
     print("DECODE PPO Training")
     print("=" * 60)
@@ -127,12 +139,14 @@ def train_ppo(
     print(f"Norm Reward:   {TRAINING_CONFIG['norm_reward']}")
     print(f"NPC Policy:    simple_scripted_policy (ENABLED)")
     print(f"Action Mask:   ENABLED (block launch unless shot-ready: ammo + legal zone + range + aim)")
+    print(f"Fast Opps:     DISABLED (opponents fixed to EXPERT)")
     print("=" * 60)
 
     # --- Base VecEnv (no VecNormalize yet) ---
     # CRITICAL: npc_policy_fn MUST be set to simple_scripted_policy
     # Without this, NPCs don't move during training!
     # ACTION MASKING ENABLED: Blocks launch unless shot-ready (ammo + legal zone + range + aim)
+    fast_opponents = False  # FAIRNESS: keep opponents at configured EXPERT level
     base_venv = make_decode_vec_env(
         n_envs=n_envs,
         seed=seed,
@@ -150,6 +164,7 @@ def train_ppo(
         norm_reward=TRAINING_CONFIG["norm_reward"],
         clip_obs=TRAINING_CONFIG["clip_obs"],
         action_masking=True,          # ENABLED: Block launch unless shot-ready (ammo + zone + range + aim)
+        fast_opponents=fast_opponents,
     )
 
     # --- VecNormalize (load if resuming) ---
@@ -170,7 +185,12 @@ def train_ppo(
     vec_env.norm_reward = TRAINING_CONFIG["norm_reward"]
 
     # Force teammate/opponents explicitly
-    _set_npc_levels(vec_env, teammate_level=teammate_level, opp_level=opp_level)
+    _set_npc_levels(
+        vec_env,
+        teammate_level=teammate_level,
+        opp_level=opp_level,
+        set_opponents=not fast_opponents,
+    )
 
     # Wrap with NaN checker for training safety
     env = VecCheckNan(vec_env, raise_exception=True)
@@ -261,9 +281,9 @@ Examples:
     ap.add_argument("--teammate", type=str, default="SMART",
                     choices=["BASIC", "SMART", "EXPERT"],
                     help="Teammate AI level (default: SMART)")
-    ap.add_argument("--opp", type=str, default="SMART",
+    ap.add_argument("--opp", type=str, default="EXPERT",
                     choices=["BASIC", "SMART", "EXPERT"],
-                    help="Opponent AI level (default: SMART)")
+                    help="Opponent AI level (default: EXPERT; non-EXPERT is overridden to EXPERT)")
     ap.add_argument("--n-envs", type=int, default=1,
                     help="Number of parallel environments (default: 1)")
     

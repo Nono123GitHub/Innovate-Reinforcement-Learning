@@ -978,6 +978,8 @@ def _build_terminal_snapshot(env, info: Optional[Dict[str, Any]] = None) -> Dict
         "hero_pick_success",
         "hero_shot_attempts",
         "hero_shot_scored",
+        "hero_shot_color_match",
+        "hero_shot_color_miss",
         "hero_launch_points",
         "hero_illegal_throws",
         "hero_push_attempts",
@@ -1110,7 +1112,7 @@ class ScriptedPolicy(Policy):
 
         s = env.state
         if s is None or s.robots is None or self.robot_idx >= len(s.robots):
-            return np.zeros(5, dtype=np.float32)
+            return np.zeros(6, dtype=np.float32)
 
         r = s.robots[self.robot_idx]
         cfg = env.cfg
@@ -1124,8 +1126,8 @@ class ScriptedPolicy(Policy):
             debug_out=debug_out,
         )
         a = np.asarray(a, dtype=np.float32).reshape(-1)
-        if a.shape[0] != 5:
-            raise ValueError(f"ScriptedPolicy action must be length 5 (got {a.shape})")
+        if a.shape[0] != 6:
+            raise ValueError(f"ScriptedPolicy action must be length 6 (got {a.shape})")
         return a
 
 
@@ -1226,21 +1228,41 @@ class EpisodeTelemetry:
     action_repeat_runs_ge50: int = 0
 
 
+def _unwrap_base_env(env) -> Any:
+    """Best-effort unwrap to the underlying DecodeEnv."""
+    e = env
+    # Gym/Gymnasium wrappers
+    while hasattr(e, "env"):
+        try:
+            nxt = e.env
+        except Exception:
+            break
+        if nxt is e:
+            break
+        e = nxt
+    try:
+        return e.unwrapped
+    except Exception:
+        return e
+
+
 def _get_controlled_robot(env) -> Optional[Any]:
-    s = _safe_getattr(env, "state", None)
+    base = _unwrap_base_env(env)
+    s = _safe_getattr(base, "state", None)
     if s is None:
         return None
     robots = _safe_getattr(s, "robots", None)
     if not robots:
         return None
-    idx = int(_safe_getattr(env, "controlled_robot_idx", 0) or 0)
+    idx = int(_safe_getattr(base, "controlled_robot_idx", 0) or 0)
     if 0 <= idx < len(robots):
         return robots[idx]
     return None
 
 
 def _get_scores(env) -> Tuple[Optional[int], Optional[int], Optional[Alliance]]:
-    s = _safe_getattr(env, "state", None)
+    base = _unwrap_base_env(env)
+    s = _safe_getattr(base, "state", None)
     if s is None:
         return None, None, None
     red = int(_safe_getattr(s, "red_score", 0) or 0)
@@ -1280,7 +1302,8 @@ def run_episode(
     telemetry = EpisodeTelemetry()
 
     # teleport bound (best effort from physics)
-    cfg = getattr(base_env, "cfg", None)
+    base_unwrapped = _unwrap_base_env(base_env)
+    cfg = getattr(base_unwrapped, "cfg", None)
     phy = getattr(cfg, "physics", None) if cfg else None
     dt = float(_safe_getattr(phy, "DT", 0.05) or 0.05)
     move_speed = float(_safe_getattr(phy, "MOVE_SPEED", 24.0) or 24.0)  # units/s
@@ -1509,6 +1532,8 @@ def build_row(
             "hero_pick_success",
             "hero_shot_attempts",
             "hero_shot_scored",
+            "hero_shot_color_match",
+            "hero_shot_color_miss",
             "hero_launch_points",
             "hero_illegal_throws",
             "hero_push_attempts",
@@ -1554,6 +1579,8 @@ def build_row(
             "hero_pick_success",
             "hero_shot_attempts",
             "hero_shot_scored",
+            "hero_shot_color_match",
+            "hero_shot_color_miss",
             "hero_launch_points",
             "hero_illegal_throws",
             "hero_push_attempts",
@@ -1601,6 +1628,10 @@ def build_row(
     row["hero_attempts_per_pick"] = float(attempts / picks) if picks > 0 else 0.0
     row["hero_score_per_attempt"] = float(scored / attempts) if attempts > 0 else 0.0
     row["hero_points_per_score"] = float(launch_pts / scored) if scored > 0 else 0.0
+    color_match = float(row.get("hero_shot_color_match") or 0.0)
+    color_miss = float(row.get("hero_shot_color_miss") or 0.0)
+    color_total = color_match + color_miss
+    row["hero_shot_color_acc"] = float(color_match / color_total) if color_total > 0 else 0.0
 
     # gate push derived rates
     push_att = float(row.get("hero_push_attempts") or 0.0)
@@ -2791,7 +2822,10 @@ def main() -> int:
     ap.add_argument("--baseline-episodes", type=int, default=200)
     ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--max-steps", type=int, default=5000)
-    ap.add_argument("--deterministic", action="store_true", default=True)
+    ap.add_argument("--deterministic", action="store_true", dest="deterministic", default=True,
+                    help="Use deterministic PPO actions (default: on)")
+    ap.add_argument("--stochastic", action="store_false", dest="deterministic",
+                    help="Use stochastic PPO action sampling")
     ap.add_argument("--render-worst", type=int, default=3)
 
     # single-run args
