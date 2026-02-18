@@ -17,12 +17,17 @@ def _normalize_angle(a: float) -> float:
     return a
 
 
+def _in_rect(x: float, y: float, rect) -> bool:
+    rx, ry, rw, rh = rect
+    return rx <= x <= rx + rw and ry <= y <= ry + rh
+
+
 def get_obs(env) -> np.ndarray:
     """
-    Build 28-element observation vector for RL agent.
+    Build 29-element observation vector for RL agent.
 
     Indices 0-20: original features (unchanged).
-    Indices 21-27: new features added to unblock scoring chain.
+    Indices 21-28: new features added to unblock scoring chain.
 
     [0]  robot.x
     [1]  robot.y
@@ -38,13 +43,14 @@ def get_obs(env) -> np.ndarray:
     [11-16] other_robots (3x dx,dy)
     [17-19] held_artifact_colors
     [20] pattern_matches
-    [21] is_in_legal_zone             (NEW: 0/1 — can I shoot legally?)
-    [22] dist_to_goal                 (NEW: euclidean distance to goal)
-    [23] angle_error_to_goal          (NEW: signed heading error, radians)
-    [24] nearest_artifact_color       (NEW: 0=none, 1=purple, 2=green)
-    [25] next_color_needed            (NEW: 1=purple, 2=green)
-    [26] own_score                    (NEW: strategic awareness)
-    [27] opp_score                    (NEW: strategic awareness)
+    [21] is_in_legal_zone             (0/1 — can I shoot legally?)
+    [22] dist_to_goal                 (euclidean distance to goal)
+    [23] angle_error_to_goal          (signed heading error, radians)
+    [24] nearest_artifact_color       (0=none, 1=purple, 2=green)
+    [25] next_color_needed            (1=purple, 2=green)
+    [26] own_score                    (strategic awareness)
+    [27] opp_score                    (strategic awareness)
+    [28] is_in_own_gate_zone          (0/1 — ActionMaskWrapper push gate)
     """
     robot = env.state.robots[env.controlled_robot_idx]
 
@@ -134,21 +140,27 @@ def get_obs(env) -> np.ndarray:
         next_color_needed = 1.0  # no motif, default
 
     # [26-27] Scores
-    if robot.alliance == Alliance.RED:
+    is_red = robot.alliance == Alliance.RED
+    if is_red:
         own_score = float(env.state.red_score)
         opp_score = float(env.state.blue_score)
     else:
         own_score = float(env.state.blue_score)
         opp_score = float(env.state.red_score)
 
+    # [28] Is robot in its own gate zone?
+    gate_zone_rect = env.cfg.field.RED_GATE_ZONE_RECT if is_red else env.cfg.field.BLUE_GATE_ZONE_RECT
+    is_in_own_gate_zone = float(_in_rect(float(robot.x), float(robot.y), gate_zone_rect))
+
     new_features = [
-        is_legal,            # [21]
-        dist_to_goal,        # [22]
-        angle_error,         # [23]
-        nearest_color,       # [24]
-        next_color_needed,   # [25]
-        own_score,           # [26]
-        opp_score,           # [27]
+        is_legal,              # [21]
+        dist_to_goal,          # [22]
+        angle_error,           # [23]
+        nearest_color,         # [24]
+        next_color_needed,     # [25]
+        own_score,             # [26]
+        opp_score,             # [27]
+        is_in_own_gate_zone,   # [28]
     ]
 
     return np.array(
@@ -221,6 +233,19 @@ def get_info(env) -> Dict[str, Any]:
     info["hero_stuck_ratio"] = info["hero_stuck_steps"] / max(1.0, info["hero_steps"])
     info["hero_spin_ratio"] = info["hero_spin_steps"] / max(1.0, info["hero_steps"])
     info["hero_shot_acc"] = info["hero_shot_scored"] / max(1.0, info["hero_shot_attempts"])
+    info["hero_load_sum"] = float(getattr(env, "hero_load_sum", 0.0))
+    info["hero_avg_load"] = info["hero_load_sum"] / max(1.0, info["hero_shot_attempts"])
+    # Push telemetry
+    info["hero_push_attempts"] = float(getattr(env, "hero_push_attempts", 0.0))
+    info["hero_push_legal_success"] = float(getattr(env, "hero_push_legal_success", 0.0))
+    info["hero_push_wrong_gate_fouls"] = float(getattr(env, "hero_push_wrong_gate_fouls", 0.0))
+    info["hero_ramp_cleared_balls"] = float(getattr(env, "hero_ramp_cleared_balls", 0.0))
+    info["hero_push_success_rate"] = info["hero_push_legal_success"] / max(1.0, info["hero_push_attempts"])
+    # Foul-cause breakdown
+    info["hero_major_foul_g419"] = float(getattr(env, "hero_major_foul_g419", 0.0))
+    info["hero_major_foul_g418"] = float(getattr(env, "hero_major_foul_g418", 0.0))
+    info["hero_major_foul_g417"] = float(getattr(env, "hero_major_foul_g417", 0.0))
+    info["hero_major_foul_g416"] = float(getattr(env, "hero_major_foul_g416", 0.0))
 
     # Pattern matching metrics (for TensorBoard + dashboard)
     robot = env.state.robots[env.controlled_robot_idx]

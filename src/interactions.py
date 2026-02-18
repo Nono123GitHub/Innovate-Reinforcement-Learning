@@ -119,6 +119,17 @@ def apply_interactions(
         "hero_illegal_throws": 0,
         "hero_minor_fouls": 0,
         "hero_major_fouls": 0,
+        "hero_load_sum": 0,   # cumulative balls held at time of each shot (for avg_load metric)
+        # Push telemetry
+        "hero_push_attempts": 0,
+        "hero_push_legal_success": 0,
+        "hero_push_wrong_gate_fouls": 0,
+        "hero_ramp_cleared_balls": 0,
+        # Foul-cause breakdown
+        "hero_major_foul_g419": 0,   # launched into opponent goal
+        "hero_major_foul_g418": 0,   # throw landed on ramp
+        "hero_major_foul_g417": 0,   # pushed opponent gate
+        "hero_major_foul_g416": 0,   # illegal throw that scored (mask prevents; should stay 0)
     }
 
     robot: Robot = state.robots[robot_idx]
@@ -190,6 +201,7 @@ def apply_interactions(
         # Shot attempt always counts for hero metrics
         if robot_idx == controlled_robot_idx:
             inc["hero_shot_attempts"] += 1
+            inc["hero_load_sum"] += len(robot.artifacts_held)  # balls held before this shot fires
 
         # AUTO diagnostics attempt count (frozen after TELEOP starts)
         if diag_active:
@@ -198,15 +210,10 @@ def apply_interactions(
             else:
                 state.auto_diag_shot_attempts_blue += 1
 
-        # Illegal throw diagnostics: launching while holding outside the launch zone/line.
-        if len(robot.artifacts_held) > 0 and (not launch_is_legal_fn(robot)):
-            if robot_idx == controlled_robot_idx:
-                inc["hero_illegal_throws"] += 1
-            if diag_active:
-                if robot.alliance == Alliance.RED:
-                    state.auto_diag_illegal_throws_red += 1
-                else:
-                    state.auto_diag_illegal_throws_blue += 1
+        # Note: illegal launch attempts are hard-masked at line 186 (launch=False when
+        # ammo > 0 and outside legal zone), so this branch can never fire. The
+        # hero_illegal_throws counter and auto_diag_illegal_throws_* are therefore
+        # always 0 and have been removed. See reward_shaping.py (illegal_throw weight=0).
 
 
     # ------------------------------------------------------------
@@ -249,6 +256,7 @@ def apply_interactions(
                 state.red_rp_bonus_events += 1
             if robot_idx == controlled_robot_idx:
                 inc["hero_major_fouls"] += 1
+                inc["hero_major_foul_g419"] += 1
 
             # Do NOT score this artifact. Drop it back onto the field just in front of the target goal.
             gx, gy = goal_choice[1]
@@ -291,6 +299,7 @@ def apply_interactions(
                 if robot_idx == controlled_robot_idx:
                     if would_score_any_goal:
                         inc["hero_major_fouls"] += 1
+                        inc["hero_major_foul_g416"] += 1
                     else:
                         inc["hero_minor_fouls"] += 1
 
@@ -358,6 +367,7 @@ def apply_interactions(
                     )
                     if robot_idx == controlled_robot_idx:
                         inc["hero_major_fouls"] += 1
+                        inc["hero_major_foul_g418"] += 1
 
                 # Ensure it doesn't remain inside ramps (hard constraint safety net)
                 if _in_rect(nx, ny, cfg.field.BLUE_RAMP_RECT):
@@ -384,6 +394,10 @@ def apply_interactions(
         our_gate_zone = cfg.field.RED_GATE_ZONE_RECT if is_red else cfg.field.BLUE_GATE_ZONE_RECT
         opp_gate_zone = cfg.field.BLUE_GATE_ZONE_RECT if is_red else cfg.field.RED_GATE_ZONE_RECT
 
+        is_hero = (robot_idx == controlled_robot_idx)
+        if is_hero:
+            inc["hero_push_attempts"] += 1
+
         # G417: contacting/attempting to push the opponent gate is a MAJOR FOUL + opponent "Pattern RP".
         if _in_rect(float(robot.x), float(robot.y), opp_gate_zone):
             if robot.alliance == Alliance.RED:
@@ -392,16 +406,22 @@ def apply_interactions(
             else:
                 state.blue_major_fouls += 1
                 state.red_rp_bonus_events += 1
-            if robot_idx == controlled_robot_idx:
+            if is_hero:
                 inc["hero_major_fouls"] += 1
+                inc["hero_major_foul_g417"] += 1
+                inc["hero_push_wrong_gate_fouls"] += 1
         # Legal push only if within the exact gate zone rectangle (2.75" × 10").
         elif _in_rect(float(robot.x), float(robot.y), our_gate_zone):
             if our_gate.cooldown_remaining <= 0 and our_gate.is_closed:
+                balls_on_ramp = len(our_ramp.artifacts)
                 our_gate.is_closed = False
                 our_gate.cooldown_remaining = cfg.scoring.GATE_COOLDOWN
                 for art in our_ramp.artifacts:
                     art.classified = False
                     move_artifact_to_tunnel(state, cfg, np_random, art, robot.alliance)
                 our_ramp.artifacts.clear()
+                if is_hero:
+                    inc["hero_push_legal_success"] += 1
+                    inc["hero_ramp_cleared_balls"] += balls_on_ramp
 
     return inc

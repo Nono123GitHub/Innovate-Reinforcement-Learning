@@ -28,7 +28,9 @@ import argparse
 import inspect
 import json
 import math
+import socket
 import statistics
+import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -111,20 +113,21 @@ INTENSITY_SIGNIFICANT = 2.0  # 2σ
 
 _KNOB_MAP: List[Tuple[List[str], List[str], str]] = [
     # (keywords, knobs, description)
-    (["pickup", "pick", "not collecting", "PRODUCTIVITY: PICK", "pick_success"], 
-     ["pick_success", "approach_artifact", "held_gain"], "pickup behavior"),
-    (["leave", "not finishing", "PRODUCTIVITY: LEAVE", "leave_count"], 
-     ["score_delta"], "leave incentive"),
+    (["pickup", "pick", "not collecting", "PRODUCTIVITY: PICK", "pick_success"],
+     ["held_gain", "approach_target"], "pickup behavior"),
+    (["leave", "not finishing", "PRODUCTIVITY: LEAVE", "leave_count"],
+     ["leave_earned"], "leave incentive"),
     (["tries", "attempt", "not attempting", "PRODUCTIVITY: TRIES", "shot_attempts"], 
      ["shot_attempt"], "shot attempts"),
     (["convert", "not converting", "STRATEGY: convert", "convert_ratio"], 
      ["shot_scored", "shot_attempt", "enter_shot_ready"], "conversion efficiency"),
-    (["foul", "aggressive", "DISCIPLINE: FOULS", "contact_foul"], 
-     ["contact_foul"], "foul penalty"),
-    (["illegal", "illegal_throw"], 
-     ["illegal_throw"], "illegal throw penalty"),
-    (["pathfind", "stuck", "spin", "collision", "MOVEMENT", "movement", "collisions_per_meter"], 
+    (["foul", "aggressive", "DISCIPLINE: FOULS", "minor_foul", "major_foul"],
+     ["minor_foul", "major_foul"], "foul penalties"),
+    # illegal_throw weight is permanently 0 (hard-masked by ActionMaskWrapper); no tunable knob.
+    (["pathfind", "stuck", "spin", "collision", "MOVEMENT", "movement", "collisions_per_meter"],
      ["stuck_step", "spin_step"], "navigation penalties"),
+    (["carry", "urgency", "holding", "slow_score"],
+     ["carry_step", "enter_launch_legal", "enter_shot_ready"], "carry urgency"),
     (["overflow"], 
      ["score_delta"], "overflow scoring"),
     (["pattern"],
@@ -281,6 +284,15 @@ def compute_extended_metrics(
     add_metric("Major Fouls", "hero_major_fouls", "Discipline", higher_is_better=False)
     add_metric("Foul Points", "hero_foul_points", "Discipline", higher_is_better=False)
     add_metric("Collisions", "hero_collisions", "Discipline", higher_is_better=False)
+    add_metric("G419 (opp goal)", "hero_major_foul_g419", "Discipline", higher_is_better=False)
+    add_metric("G418 (ramp throw)", "hero_major_foul_g418", "Discipline", higher_is_better=False)
+    add_metric("G417 (opp gate)", "hero_major_foul_g417", "Discipline", higher_is_better=False)
+    add_metric("G416 (illegal throw)", "hero_major_foul_g416", "Discipline", higher_is_better=False)
+
+    # Gate
+    add_metric("Push Attempts", "hero_push_attempts", "Gate", higher_is_better=True)
+    add_metric("Push Success %", "hero_push_success_rate", "Gate", higher_is_better=True, multiplier=100.0)
+    add_metric("Ave Balls/Push", "hero_avg_balls_per_push", "Gate", higher_is_better=True)
     
     # Win/Loss
     add_metric("Margin", "margin", "Results", higher_is_better=True)
@@ -741,7 +753,7 @@ def build_comprehensive_report(
     # =========================================
     lines.append("## B. Performance (Side-by-Side Comparison)\n")
     
-    categories = ["Navigation", "Pickup & Carry", "Shooting", "Scoring", "Discipline"]
+    categories = ["Navigation", "Pickup & Carry", "Shooting", "Scoring", "Discipline", "Gate"]
     
     for category in categories:
         cat_metrics = [m for m in metrics if m.category == category]
@@ -754,6 +766,7 @@ def build_comprehensive_report(
             "Shooting": "🎯",
             "Scoring": "📊",
             "Discipline": "⚖️",
+            "Gate": "🚪",
         }.get(category, "📋")
         
         lines.append(f"### {emoji} {category}\n")
@@ -1150,7 +1163,7 @@ def render_rich_console(
     # B. Performance
     console.print("\n[bold cyan]B. PERFORMANCE[/bold cyan]\n")
     
-    for category in ["Navigation", "Pickup & Carry", "Shooting", "Scoring", "Discipline"]:
+    for category in ["Navigation", "Pickup & Carry", "Shooting", "Scoring", "Discipline", "Gate"]:
         cat_metrics = [m for m in metrics if m.category == category]
         if not cat_metrics:
             continue
@@ -1224,6 +1237,42 @@ def render_rich_console(
     
     console.print(Panel(verdict, title="Verdict", border_style="blue"))
     console.print("")
+    console.print(
+        "  [bold cyan]TB[/bold cyan]  "
+        f"[link={TB_URL}]{TB_URL}[/link]"
+    )
+    console.print("")
+
+
+# ---------------------------
+# TensorBoard auto-start
+# ---------------------------
+
+TB_PORT = 6006
+TB_URL  = f"http://localhost:{TB_PORT}/#scalars&regexInput=dojo/"
+
+
+def _ensure_tensorboard() -> None:
+    """Start TensorBoard in background if not already running on TB_PORT."""
+    try:
+        with socket.create_connection(("localhost", TB_PORT), timeout=1):
+            print(f"[TB] already running → {TB_URL}", flush=True)
+            return
+    except OSError:
+        pass
+
+    kwargs: dict = dict(
+        args=["tensorboard", f"--logdir={TENSORBOARD_LOG_DIR}", f"--port={TB_PORT}"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        subprocess.Popen(**kwargs)
+        print(f"[TB] started → {TB_URL}", flush=True)
+    except FileNotFoundError:
+        print("[TB] 'tensorboard' not found on PATH — start it manually", flush=True)
 
 
 # ---------------------------
@@ -1242,6 +1291,7 @@ def run_evaluate(args: Any) -> int:
     # Per-run videos directory (avoid RecordVideo overwrite warnings)
     run_videos_dir = run_folder / "videos"
     
+    _ensure_tensorboard()
     print(f"[EVALUATE] start {datetime.now().strftime(EU_DT_FMT)}", flush=True)
     print(f"[EVALUATE] model: {DEFAULT_MODEL_PATH}  vecnorm: {DEFAULT_VECNORM_PATH}", flush=True)
     
@@ -1498,6 +1548,7 @@ def run_evaluate(args: Any) -> int:
             print(f"View with: tensorboard --logdir outputs/logs/tensorboard/evaluations", flush=True)
         
         print(f"\nFull report: {EVALUATE_SUMMARY_MD}", flush=True)
+        print(f"\nTB  {TB_URL}", flush=True)
         print("=" * 70 + "\n", flush=True)
     
     return 0

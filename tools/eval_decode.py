@@ -980,6 +980,14 @@ def _build_terminal_snapshot(env, info: Optional[Dict[str, Any]] = None) -> Dict
         "hero_shot_scored",
         "hero_launch_points",
         "hero_illegal_throws",
+        "hero_push_attempts",
+        "hero_push_legal_success",
+        "hero_push_wrong_gate_fouls",
+        "hero_ramp_cleared_balls",
+        "hero_major_foul_g419",
+        "hero_major_foul_g418",
+        "hero_major_foul_g417",
+        "hero_major_foul_g416",
     ]:
         v = _safe_getattr(env, k, None)
         if v is not None:
@@ -1503,6 +1511,14 @@ def build_row(
             "hero_shot_scored",
             "hero_launch_points",
             "hero_illegal_throws",
+            "hero_push_attempts",
+            "hero_push_legal_success",
+            "hero_push_wrong_gate_fouls",
+            "hero_ramp_cleared_balls",
+            "hero_major_foul_g419",
+            "hero_major_foul_g418",
+            "hero_major_foul_g417",
+            "hero_major_foul_g416",
         ]:
             if k in snap and snap[k] is not None:
                 row[k] = int(_to_py_scalar(snap[k]))
@@ -1540,6 +1556,14 @@ def build_row(
             "hero_shot_scored",
             "hero_launch_points",
             "hero_illegal_throws",
+            "hero_push_attempts",
+            "hero_push_legal_success",
+            "hero_push_wrong_gate_fouls",
+            "hero_ramp_cleared_balls",
+            "hero_major_foul_g419",
+            "hero_major_foul_g418",
+            "hero_major_foul_g417",
+            "hero_major_foul_g416",
         ]:
             v = _safe_getattr(base_env, k, None)
             if v is not None:
@@ -1577,6 +1601,13 @@ def build_row(
     row["hero_attempts_per_pick"] = float(attempts / picks) if picks > 0 else 0.0
     row["hero_score_per_attempt"] = float(scored / attempts) if attempts > 0 else 0.0
     row["hero_points_per_score"] = float(launch_pts / scored) if scored > 0 else 0.0
+
+    # gate push derived rates
+    push_att = float(row.get("hero_push_attempts") or 0.0)
+    push_ok = float(row.get("hero_push_legal_success") or 0.0)
+    ramp_cleared = float(row.get("hero_ramp_cleared_balls") or 0.0)
+    row["hero_push_success_rate"] = float(push_ok / push_att) if push_att > 0 else 0.0
+    row["hero_avg_balls_per_push"] = float(ramp_cleared / push_ok) if push_ok > 0 else 0.0
 
     # teleport/clipping + action flatline
     row["teleport_bound"] = float(telemetry.teleport_bound)
@@ -1922,14 +1953,26 @@ def diverse_film_seeds(rows: List[Dict[str, Any]]) -> Dict[str, Optional[Tuple[i
         r = min(margin_rows, key=lambda x: float(x.get("margin") or 0.0))
         out["lowest_margin"] = (seed_of(r), float(r.get("margin") or 0.0))
 
-    # highest fouls
-    foul_rows = [r for r in rows if r.get("hud.own.fouls") is not None]
-    if foul_rows and max(float(r.get("hud.own.fouls") or 0.0) for r in foul_rows) > 0:
-        r = max(foul_rows, key=lambda x: float(x.get("hud.own.fouls") or 0.0))
-        out["highest_fouls"] = (seed_of(r), float(r.get("hud.own.fouls") or 0.0))
+    # highest fouls (prefer hero foul metrics; HUD AUTO diag can undercount foul types)
+    foul_rows = [r for r in rows if r.get("hero_foul_points") is not None]
+    if foul_rows and max(float(r.get("hero_foul_points") or 0.0) for r in foul_rows) > 0:
+        r = max(
+            foul_rows,
+            key=lambda x: (
+                float(x.get("hero_foul_points") or 0.0),
+                float(x.get("hero_major_fouls") or 0.0),
+                float(x.get("hero_minor_fouls") or 0.0),
+            ),
+        )
+        out["highest_fouls"] = (seed_of(r), float(r.get("hero_foul_points") or 0.0))
     else:
-        # fallback: highest collisions/m
-        if rows:
+        # fallback: legacy HUD foul metric
+        hud_foul_rows = [r for r in rows if r.get("hud.own.fouls") is not None]
+        if hud_foul_rows and max(float(r.get("hud.own.fouls") or 0.0) for r in hud_foul_rows) > 0:
+            r = max(hud_foul_rows, key=lambda x: float(x.get("hud.own.fouls") or 0.0))
+            out["highest_fouls"] = (seed_of(r), float(r.get("hud.own.fouls") or 0.0))
+        elif rows:
+            # final fallback: highest collisions/m
             r = max(rows, key=lambda x: float(x.get("collisions_per_meter") or 0.0))
             out["highest_fouls"] = (seed_of(r), float(r.get("collisions_per_meter") or 0.0))
 

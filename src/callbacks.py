@@ -1,4 +1,5 @@
 import time
+import urllib.parse
 
 from stable_baselines3.common.callbacks import BaseCallback
 
@@ -7,23 +8,30 @@ class DojoMetricsCallback(BaseCallback):
     """
     Logs hero metrics to console and TensorBoard during training.
 
-    Prints a dashboard every `print_freq` episodes showing:
-    - Hero gameplay metrics (pickups, shots, illegal throws, stuck %, minor/major fouls)
-    - Score summary (own, opponent, margin)
-    - Training stats (timesteps, elapsed time, throughput)
+    Prints a dashboard every `print_freq` episodes with four sections:
+    - OUTCOME    : win rate, margin, scores
+    - PIPELINE   : balls picked → avg load → fire rate → shot success → hero pts
+                   → pattern matches → push attempts → push success % → ave balls/push
+    - DISCIPLINE : minor/major fouls, foul pts, stuck %, spin %;
+                   foul forensics (G419/G418/G417/G416)
+    - PPO        : optimizer health + progress bar
+
+    TensorBoard groups: 1_outcome / 2_pipeline / 3_discipline / 4_gate
+    (4_gate mirrors the push stats from PIPELINE for isolated TB filtering).
     """
 
-    def __init__(self, prefix: str = "dojo", print_freq: int = 10, verbose: int = 0):
+    def __init__(self, prefix: str = "dojo", print_freq: int = 10, tb_port: int = 6006, verbose: int = 0):
         super().__init__(verbose)
         self.prefix = prefix
         self.print_freq = print_freq
+        self.tb_port = tb_port
         self.ep_count = 0
         self.ep_data: list = []
         self._start_time: float = 0.0
 
     def _on_training_start(self) -> None:
         self._start_time = time.time()
-        self._start_timesteps = self.num_timesteps  # for accurate ETA on resume
+        self._start_timesteps = self.num_timesteps
 
     def _on_step(self) -> bool:
         infos = self.locals.get("infos", None)
@@ -35,7 +43,8 @@ class DojoMetricsCallback(BaseCallback):
             if not done or info is None:
                 continue
 
-            # --- TensorBoard logging (all diag + hero keys) ---
+            # --- TensorBoard logging ---
+            # Generic flat logging (all diag + hero keys) kept for completeness.
             for k, v in info.items():
                 if k.startswith("auto_diag_") or k.startswith("hero_"):
                     try:
@@ -49,23 +58,66 @@ class DojoMetricsCallback(BaseCallback):
             self.logger.record(f"{self.prefix}/score_blue", blue)
             self.logger.record(f"{self.prefix}/margin", red - blue)
 
+            # Grouped logging: section prefix forces TensorBoard display order
+            # (1_outcome → 2_pipeline → 3_discipline → 4_gate, matching the console dashboard).
+            _o = f"{self.prefix}/1_outcome"
+            _pi = f"{self.prefix}/2_pipeline"
+            _d = f"{self.prefix}/3_discipline"
+            self.logger.record(f"{_o}/margin",          red - blue)
+            self.logger.record(f"{_o}/score_red",       red)
+            self.logger.record(f"{_o}/score_blue",      blue)
+            self.logger.record(f"{_pi}/avg_load",        float(info.get("hero_avg_load", 1.0)))
+            self.logger.record(f"{_pi}/pick_success",    float(info.get("hero_pick_success", 0)))
+            self.logger.record(f"{_pi}/shot_acc",        float(info.get("hero_shot_acc", 0)))
+            self.logger.record(f"{_pi}/launch_points",   float(info.get("hero_launch_points", 0)))
+            self.logger.record(f"{_pi}/pattern_matches", float(info.get("hero_pattern_matches", 0)))
+            self.logger.record(f"{_d}/foul_points",     float(info.get("hero_foul_points", 0)))
+            self.logger.record(f"{_d}/major_fouls",     float(info.get("hero_major_fouls", 0)))
+            self.logger.record(f"{_d}/minor_fouls",     float(info.get("hero_minor_fouls", 0)))
+            self.logger.record(f"{_d}/spin_ratio",      float(info.get("hero_spin_ratio", 0)))
+            self.logger.record(f"{_d}/stuck_ratio",     float(info.get("hero_stuck_ratio", 0)))
+            self.logger.record(f"{_d}/major_foul_g419", float(info.get("hero_major_foul_g419", 0)))
+            self.logger.record(f"{_d}/major_foul_g418", float(info.get("hero_major_foul_g418", 0)))
+            self.logger.record(f"{_d}/major_foul_g417", float(info.get("hero_major_foul_g417", 0)))
+            self.logger.record(f"{_d}/major_foul_g416", float(info.get("hero_major_foul_g416", 0)))
+            _g = f"{self.prefix}/4_gate"
+            self.logger.record(f"{_g}/push_attempts",      float(info.get("hero_push_attempts", 0)))
+            self.logger.record(f"{_g}/push_legal_success", float(info.get("hero_push_legal_success", 0)))
+            self.logger.record(f"{_g}/push_success_rate",  float(info.get("hero_push_success_rate", 0)))
+            self.logger.record(f"{_g}/wrong_gate_fouls",   float(info.get("hero_push_wrong_gate_fouls", 0)))
+            self.logger.record(f"{_g}/ramp_cleared_balls", float(info.get("hero_ramp_cleared_balls", 0)))
+
             # --- Track episode data for console output ---
             self.ep_count += 1
             self.ep_data.append({
-                "pickups":   float(info.get("hero_pick_success", 0)),
-                "shots":     float(info.get("hero_shot_attempts", 0)),
-                "scored":    float(info.get("hero_shot_scored", 0)),
-                "launch_pts": float(info.get("hero_launch_points", 0)),
-                "illegal":   float(info.get("hero_illegal_throws", 0)),
-                "stuck_pct": float(info.get("hero_stuck_ratio", 0)) * 100,
-                "spin_pct":  float(info.get("hero_spin_ratio", 0)) * 100,
+                # Pipeline
+                "picks":       float(info.get("hero_pick_success", 0)),
+                "shots":       float(info.get("hero_shot_attempts", 0)),
+                "scored":      float(info.get("hero_shot_scored", 0)),
+                "avg_load":    float(info.get("hero_avg_load", 1.0)),
+                "hero_pts":    float(info.get("hero_launch_points", 0)),
+                "pat_matches": float(info.get("hero_pattern_matches", 0)),
+                "ramp_count":  float(info.get("hero_ramp_count", 0)),
+                # Discipline
                 "minor_fouls": float(info.get("hero_minor_fouls", 0)),
                 "major_fouls": float(info.get("hero_major_fouls", 0)),
-                "pattern_matches": float(info.get("hero_pattern_matches", 0)),
-                "ramp_count":  float(info.get("hero_ramp_count", 0)),
-                "own_score": red,
-                "opp_score": blue,
-                "margin":    red - blue,
+                "foul_pts":    float(info.get("hero_foul_points", 0)),
+                "stuck_pct":   float(info.get("hero_stuck_ratio", 0)) * 100,
+                "spin_pct":    float(info.get("hero_spin_ratio", 0)) * 100,
+                # Score
+                "own_score":   red,
+                "opp_score":   blue,
+                "margin":      red - blue,
+                # Gate
+                "push_attempts":    float(info.get("hero_push_attempts", 0)),
+                "push_success":     float(info.get("hero_push_legal_success", 0)),
+                "push_wrong_fouls": float(info.get("hero_push_wrong_gate_fouls", 0)),
+                "ramp_cleared":     float(info.get("hero_ramp_cleared_balls", 0)),
+                # Foul-cause breakdown
+                "foul_g419":        float(info.get("hero_major_foul_g419", 0)),
+                "foul_g418":        float(info.get("hero_major_foul_g418", 0)),
+                "foul_g417":        float(info.get("hero_major_foul_g417", 0)),
+                "foul_g416":        float(info.get("hero_major_foul_g416", 0)),
             })
 
             if self.ep_count % self.print_freq == 0:
@@ -85,32 +137,44 @@ class DojoMetricsCallback(BaseCallback):
     def _best(self, key: str) -> float:
         return max(e[key] for e in self.ep_data) if self.ep_data else 0.0
 
-    def _prev_avg(self, key: str, n: int) -> float:
-        """Average of the window BEFORE the current one (for trend comparison)."""
+    def _prev_avg(self, key: str, n: int):
         prev = self.ep_data[-(2 * n):-n]
         return sum(e[key] for e in prev) / len(prev) if prev else None
 
     def _trend(self, key: str, n: int, higher_is_better: bool = True) -> str:
-        """Return a trend arrow comparing current vs previous window."""
         prev = self._prev_avg(key, n)
         if prev is None:
             return " "
         cur = self._avg(key, n)
         diff = cur - prev
-        if abs(diff) < 0.05:  # dead band
+        if abs(diff) < 0.05:
             return "─"
         improving = (diff > 0) == higher_is_better
         return "▲" if improving else "▼"
 
     def _win_rate(self, n: int) -> float:
-        """Win rate over last n episodes (margin > 0 = win)."""
         recent = self.ep_data[-n:]
         if not recent:
             return 0.0
         return sum(1 for e in recent if e["margin"] > 0) / len(recent) * 100
 
+    def _ratio_last(self, num: str, den: str, n: int):
+        recent = self.ep_data[-n:]
+        nsum = sum(e[num] for e in recent)
+        dsum = sum(e[den] for e in recent)
+        return (nsum / dsum) if dsum > 0 else None
+
+    def _ratio_all(self, num: str, den: str):
+        nsum = sum(e[num] for e in self.ep_data)
+        dsum = sum(e[den] for e in self.ep_data)
+        return (nsum / dsum) if dsum > 0 else None
+
+    def _tb_url(self, regex: str) -> str:
+        """Build a TensorBoard scalars URL pre-filtered to the given regex."""
+        encoded = urllib.parse.quote(regex, safe="/()|")
+        return f"http://localhost:{self.tb_port}/#scalars&regexInput={encoded}"
+
     def _get_train_metrics(self) -> dict:
-        """Pull latest training metrics from SB3's internal logger."""
         metrics = {}
         if self.model is None:
             return metrics
@@ -120,12 +184,12 @@ class DojoMetricsCallback(BaseCallback):
         name_to_value = getattr(logger, "name_to_value", {})
         keys = {
             "train/policy_gradient_loss": "pg_loss",
-            "train/value_loss": "val_loss",
-            "train/entropy_loss": "entropy",
-            "train/approx_kl": "approx_kl",
-            "train/explained_variance": "expl_var",
-            "train/clip_fraction": "clip_frac",
-            "rollout/ep_rew_mean": "ep_rew",
+            "train/value_loss":           "val_loss",
+            "train/entropy_loss":         "entropy",
+            "train/approx_kl":            "approx_kl",
+            "train/explained_variance":   "expl_var",
+            "train/clip_fraction":        "clip_frac",
+            "rollout/ep_rew_mean":        "ep_rew",
         }
         for sb3_key, short in keys.items():
             if sb3_key in name_to_value:
@@ -133,7 +197,7 @@ class DojoMetricsCallback(BaseCallback):
         return metrics
 
     def _print_dashboard(self) -> None:
-        n = min(50, len(self.ep_data))  # rolling window of 50 episodes
+        n = min(50, len(self.ep_data))
         if n == 0:
             return
 
@@ -141,120 +205,119 @@ class DojoMetricsCallback(BaseCallback):
         session_steps = self.num_timesteps - self._start_timesteps
         fps = session_steps / elapsed if elapsed > 0 else 0
 
-        r = lambda k: self._avg(k, n)
-        a = lambda k: self._avg_all(k)
+        r  = lambda k: self._avg(k, n)
+        a  = lambda k: self._avg_all(k)
+        t  = lambda k, hib=True: self._trend(k, n, hib)
+        wr     = self._win_rate(n)
+        wr_all = self._win_rate(len(self.ep_data))
+        tm     = self._get_train_metrics()
 
-        # Shot accuracy (recent)
-        r_shots = r("shots")
-        r_scored = r("scored")
-        r_pickups = r("pickups")
-        r_launch_pts = r("launch_pts")
-        shot_acc = (r_scored / r_shots * 100) if r_shots > 0 else 0
+        W        = 70
+        hdr_last = f"Last {n}"
+        hdr_all  = f"All {self.ep_count}"
 
-        # Hero funnel ratios: compute Last/All/Best in the same style as other rows
-        recent = self.ep_data[-n:]
-        all_eps = self.ep_data
+        def _fmt_pct(val) -> str:
+            return f"{val * 100:>6.0f}%" if val is not None else "     —%"
 
-        def _ratio_last(num: str, den: str) -> float:
-            nsum = sum(e[num] for e in recent)
-            dsum = sum(e[den] for e in recent)
-            return (nsum / dsum) if dsum > 0 else 0.0
+        def row(label, trend, last_s, all_s, best_s="", note=""):
+            lbl = f"{label:<14}{trend}"
+            b   = f"{best_s:>6}" if best_s else "      "
+            nt  = f"  {note}" if note else ""
+            return f"  {lbl}  {last_s:>8} {all_s:>8} {b}{nt}"
 
-        def _ratio_all(num: str, den: str) -> float:
-            nsum = sum(e[num] for e in all_eps)
-            dsum = sum(e[den] for e in all_eps)
-            return (nsum / dsum) if dsum > 0 else 0.0
+        def pct_row(label, trend, last_val, all_val, note=""):
+            return row(label, trend, _fmt_pct(last_val), _fmt_pct(all_val), note=note)
 
-        def _ratio_best(num: str, den: str) -> float:
-            vals = [(e[num] / e[den]) for e in all_eps if e[den] > 0]
-            return max(vals) if vals else 0.0
+        sep = f"  {'─' * (W - 2)}"
 
-        attempts_per_pick_last = _ratio_last("shots", "pickups")
-        attempts_per_pick_all = _ratio_all("shots", "pickups")
-        attempts_per_pick_best = _ratio_best("shots", "pickups")
+        p = self.prefix
+        _grouped = p + "/"
 
-        score_per_attempt_last = _ratio_last("scored", "shots")
-        score_per_attempt_all = _ratio_all("scored", "shots")
-        score_per_attempt_best = _ratio_best("scored", "shots")
-
-        points_per_score_last = _ratio_last("launch_pts", "scored")
-        points_per_score_all = _ratio_all("launch_pts", "scored")
-        points_per_score_best = _ratio_best("launch_pts", "scored")
-
-        # Illegal rate (recent)
-        r_illegal = r("illegal")
-        illegal_rate = (r_illegal / r_shots * 100) if r_shots > 0 else 0
-
-        # Best single-episode values
-        best_pickups = self._best("pickups")
-        best_margin = self._best("margin")
-
-        # Training metrics from SB3
-        tm = self._get_train_metrics()
-
-        W = 58
         print(f"\n{'━' * W}")
         print(f"  Ep {self.ep_count:<5} │ Step {self.num_timesteps:>9,} │ "
               f"{elapsed / 60:.1f}min │ {fps:.0f} fps")
-        print(f"{'━' * W}")
-        t = lambda k, hib=True: self._trend(k, n, hib)
-        wr = self._win_rate(n)
-        wr_all = self._win_rate(len(self.ep_data))
 
-        print(f"  {'HERO':<18} {'Last ' + str(n):>11} {'All ' + str(self.ep_count):>9} {'Best':>7}")
-        print(f"  {'─' * (W - 4)}")
-        print(f"  Pickups       {t('pickups')}    {r('pickups'):>9.1f} {a('pickups'):>9.1f} {best_pickups:>7.0f}")
-        print(f"  Shot attempts {t('shots')}    {r('shots'):>9.1f} {a('shots'):>9.1f}")
-        print(f"  Shots scored  {t('scored')}    {r('scored'):>9.1f} {a('scored'):>9.1f}  {shot_acc:>4.0f}%")
-        print(f"  Launch Pts    {t('launch_pts')}    {r('launch_pts'):>9.1f} {a('launch_pts'):>9.1f}")
-        print(f"  Pattern Match {t('pattern_matches')}    {r('pattern_matches'):>9.1f} {a('pattern_matches'):>9.1f} {self._best('pattern_matches'):>7.0f}")
-        # Pattern match rate: matches / ramp artifacts placed
-        r_ramp = r("ramp_count")
-        a_ramp = a("ramp_count")
-        r_pat_rate = (r("pattern_matches") / r_ramp * 100) if r_ramp > 0 else 0
-        a_pat_rate = (a("pattern_matches") / a_ramp * 100) if a_ramp > 0 else 0
-        print(f"  Pattern Rate  {' ':>2}   {r_pat_rate:>8.0f}% {a_pat_rate:>8.0f}%")
-        print(f"  Attempts/Pick {' ':>2}   {attempts_per_pick_last:>9.2f} {attempts_per_pick_all:>9.2f} {attempts_per_pick_best:>7.2f}")
-        print(f"  Score/Attempt {' ':>2}   {score_per_attempt_last:>9.2f} {score_per_attempt_all:>9.2f} {score_per_attempt_best:>7.2f}")
-        print(f"  Points/Score  {' ':>2}   {points_per_score_last:>9.2f} {points_per_score_all:>9.2f} {points_per_score_best:>7.2f}")
-        print(f"  Illegal       {t('illegal', False)}    {r('illegal'):>9.1f} {a('illegal'):>9.1f}  {illegal_rate:>4.0f}%")
-        print(f"  Stuck %       {t('stuck_pct', False)}   {r('stuck_pct'):>8.1f}% {a('stuck_pct'):>8.1f}%")
-        print(f"  Minor Fouls   {t('minor_fouls', False)}    {r('minor_fouls'):>9.1f} {a('minor_fouls'):>9.1f}")
-        print(f"  Major Fouls   {t('major_fouls', False)}    {r('major_fouls'):>9.1f} {a('major_fouls'):>9.1f}")
-        print(f"  Foul Pts      {' ':>2}   {5.0*r('minor_fouls') + 15.0*r('major_fouls'):>9.1f} {5.0*a('minor_fouls') + 15.0*a('major_fouls'):>9.1f}")
-        print(f"  {'─' * (W - 4)}")
-        print(f"  {'SCORE':<18} {'Last ' + str(n):>11} {'All ' + str(self.ep_count):>9} {'Best':>7}")
-        print(f"  {'─' * (W - 4)}")
-        print(f"  Own Score     {t('own_score')}    {r('own_score'):>9.1f} {a('own_score'):>9.1f}")
-        print(f"  Opponent      {t('opp_score', False)}    {r('opp_score'):>9.1f} {a('opp_score'):>9.1f}")
-        print(f"  Margin        {t('margin')}    {r('margin'):>+9.1f} {a('margin'):>+9.1f} {best_margin:>+7.0f}")
-        print(f"  Win Rate           {wr:>8.0f}% {wr_all:>8.0f}%")
+        # ── OUTCOME ──────────────────────────────────────────────────────
+        print(f"  {'OUTCOME':<14}  {hdr_last:>8} {hdr_all:>8} {'Best':>6}")
+        print(sep)
+        print(row("Win Rate",  t("margin"),          f"{wr:.0f}%",              f"{wr_all:.0f}%"))
+        print(row("Margin",    t("margin"),           f"{r('margin'):+.1f}",     f"{a('margin'):+.1f}",
+                  best_s=f"{self._best('margin'):+.0f}"))
+        print(row("Own Score", t("own_score"),        f"{r('own_score'):.1f}",   f"{a('own_score'):.1f}"))
+        print(row("Opp Score", t("opp_score", False), f"{r('opp_score'):.1f}",   f"{a('opp_score'):.1f}"))
+
+        # ── PIPELINE ─────────────────────────────────────────────────────
+        print(sep)
+        print(f"  {'PIPELINE':<14}  {hdr_last:>8} {hdr_all:>8} {'Best':>6}")
+        print(sep)
+
+        print(row("Balls Picked", t("picks"), f"{r('picks'):.1f}", f"{a('picks'):.1f}",
+                  best_s=f"{self._best('picks'):.0f}", note="balls"))
+
+        print(row("Avg Load", t("avg_load"), f"{r('avg_load'):.2f}", f"{a('avg_load'):.2f}",
+                  note="balls/shot (1–3)"))
+
+        print(row("Shots Taken", t("shots"), f"{r('shots'):.1f}", f"{a('shots'):.1f}",
+                  best_s=f"{self._best('shots'):.0f}", note="attempts ↑ better"))
+
+        succ_l = self._ratio_last("scored", "shots", n)
+        succ_a = self._ratio_all("scored", "shots")
+        print(pct_row("Shot Success", t("scored"), succ_l, succ_a, note="goals ÷ shots"))
+
+        print(row("Hero Pts", t("hero_pts"), f"{r('hero_pts'):.1f}", f"{a('hero_pts'):.1f}",
+                  best_s=f"{self._best('hero_pts'):.0f}", note="hero launch pts"))
+
+        hpct_l = self._ratio_last("hero_pts", "own_score", n)
+        hpct_a = self._ratio_all("hero_pts", "own_score")
+        print(pct_row("Hero Pts %", " ", hpct_l, hpct_a, note="of team score"))
+
+        pat_l = self._ratio_last("pat_matches", "ramp_count", n)
+        pat_a = self._ratio_all("pat_matches", "ramp_count")
+        print(pct_row("Pattern %", t("pat_matches"), pat_l, pat_a, note="motif-matched"))
+
+        push_sr_l = self._ratio_last("push_success", "push_attempts", n)
+        push_sr_a = self._ratio_all("push_success", "push_attempts")
+        print(row("Push Attempts", t("push_attempts"), f"{r('push_attempts'):.1f}", f"{a('push_attempts'):.1f}"))
+        print(pct_row("Push Success",  t("push_success"), push_sr_l, push_sr_a, note="legal pushes ÷ attempts"))
+
+        avg_bpp_l = self._ratio_last("ramp_cleared", "push_success", n)
+        avg_bpp_a = self._ratio_all("ramp_cleared", "push_success")
+        avg_bpp_ls = f"{avg_bpp_l:.1f}" if avg_bpp_l is not None else "     —"
+        avg_bpp_as = f"{avg_bpp_a:.1f}" if avg_bpp_a is not None else "     —"
+        print(row("Ave Balls/Push", t("ramp_cleared"), avg_bpp_ls, avg_bpp_as, note="balls cleared per push"))
+
+        # ── DISCIPLINE ───────────────────────────────────────────────────
+        print(sep)
+        print(f"  {'DISCIPLINE':<14}  {hdr_last:>8} {hdr_all:>8}")
+        print(sep)
+        print(row("Minor Fouls", t("minor_fouls", False), f"{r('minor_fouls'):.1f}", f"{a('minor_fouls'):.1f}"))
+        print(row("Major Fouls", t("major_fouls", False), f"{r('major_fouls'):.1f}", f"{a('major_fouls'):.1f}"))
+        print(row("Foul Pts",    t("foul_pts",    False), f"{r('foul_pts'):.1f}",    f"{a('foul_pts'):.1f}"))
+        print(row("Stuck %",     t("stuck_pct",   False), f"{r('stuck_pct'):.1f}%",  f"{a('stuck_pct'):.1f}%"))
+        print(row("Spin %",      t("spin_pct",    False), f"{r('spin_pct'):.1f}%",   f"{a('spin_pct'):.1f}%"))
+        if r("foul_g419") + r("foul_g418") + r("foul_g417") + r("foul_g416") > 0.01:
+            print(f"  Foul Forensics: G419={r('foul_g419'):.1f}  G418={r('foul_g418'):.1f}  G417={r('foul_g417'):.1f}  G416={r('foul_g416'):.1f}")
+
+        # ── PPO ──────────────────────────────────────────────────────────
         if tm:
-            print(f"  {'─' * (W - 4)}")
-            print(f"  {'PPO':<20}", end="")
+            print(sep)
             parts = []
-            if "ep_rew" in tm:
-                parts.append(f"rew={tm['ep_rew']:+.1f}")
-            if "pg_loss" in tm:
-                parts.append(f"pg={tm['pg_loss']:.4f}")
-            if "val_loss" in tm:
-                parts.append(f"vl={tm['val_loss']:.3f}")
-            if "entropy" in tm:
-                parts.append(f"ent={tm['entropy']:.3f}")
-            if "approx_kl" in tm:
-                parts.append(f"kl={tm['approx_kl']:.4f}")
-            if "expl_var" in tm:
-                parts.append(f"ev={tm['expl_var']:.2f}")
-            print("  ".join(parts))
-        # Progress bar (session-relative for accurate ETA)
+            if "ep_rew"    in tm: parts.append(f"rew={tm['ep_rew']:+.1f}")
+            if "pg_loss"   in tm: parts.append(f"pg={tm['pg_loss']:.4f}")
+            if "val_loss"  in tm: parts.append(f"vl={tm['val_loss']:.3f}")
+            if "entropy"   in tm: parts.append(f"ent={tm['entropy']:.3f}")
+            if "approx_kl" in tm: parts.append(f"kl={tm['approx_kl']:.4f}")
+            if "expl_var"  in tm: parts.append(f"ev={tm['expl_var']:.2f}")
+            print(f"  PPO  " + "  ".join(parts))
+
+        # ── PROGRESS ─────────────────────────────────────────────────────
         total = getattr(self.model, "_total_timesteps", 0) if self.model else 0
         if total > 0:
             session_target = total - self._start_timesteps
             pct = min(session_steps / session_target, 1.0) if session_target > 0 else 1.0
-            bar_w = W - 26  # space for labels
+            bar_w = W - 28
             filled = int(bar_w * pct)
             bar = "▓" * filled + "░" * (bar_w - filled)
-            # ETA based on this session's throughput
             if elapsed > 0 and session_steps > 0:
                 remaining = session_target - session_steps
                 eta = elapsed * remaining / session_steps
@@ -263,4 +326,6 @@ class DojoMetricsCallback(BaseCallback):
                 eta_str = "---"
             step_str = f"{session_steps / 1000:.0f}K/{session_target / 1000:.0f}K"
             print(f"  {bar} {pct:>5.1%} {step_str:>10} ETA {eta_str}")
+        print(sep)
+        print(f"  TB  {self._tb_url(_grouped)}")
         print(f"{'━' * W}")

@@ -72,6 +72,17 @@ class EpisodeState:
     hero_shot_scored: int = 0
     hero_launch_points: int = 0
     hero_illegal_throws: int = 0
+    hero_load_sum: int = 0        # sum of balls held at each shot attempt (used for avg_load metric)
+    # Push telemetry
+    hero_push_attempts: int = 0
+    hero_push_legal_success: int = 0
+    hero_push_wrong_gate_fouls: int = 0
+    hero_ramp_cleared_balls: int = 0
+    # Foul-cause breakdown
+    hero_major_foul_g419: int = 0
+    hero_major_foul_g418: int = 0
+    hero_major_foul_g417: int = 0
+    hero_major_foul_g416: int = 0   # illegal throw that scored (mask prevents; should stay 0)
 
     # Previous counters for reward deltas (set by DecodeEnv._init_prev_hero_counters())
     _prev_hero_stuck_steps: float = 0.0
@@ -120,6 +131,15 @@ class EpisodeState:
         self.hero_shot_scored = 0
         self.hero_launch_points = 0
         self.hero_illegal_throws = 0
+        self.hero_load_sum = 0
+        self.hero_push_attempts = 0
+        self.hero_push_legal_success = 0
+        self.hero_push_wrong_gate_fouls = 0
+        self.hero_ramp_cleared_balls = 0
+        self.hero_major_foul_g419 = 0
+        self.hero_major_foul_g418 = 0
+        self.hero_major_foul_g417 = 0
+        self.hero_major_foul_g416 = 0
         self._prev_leave_earned = False
 
 
@@ -172,8 +192,8 @@ class DecodeEnv(gym.Env):
         self.controlled_robot_idx = 0 
 
         self.observation_space = spaces.Box(
-            low=np.array([-200.0]*28, dtype=np.float32),
-            high=np.array([200.0]*28, dtype=np.float32),
+            low=np.array([-200.0]*29, dtype=np.float32),
+            high=np.array([200.0]*29, dtype=np.float32),
             dtype=np.float32,
         )
 
@@ -331,7 +351,18 @@ class DecodeEnv(gym.Env):
         self._episode.reset_for_new_episode(prev_artifacts_held=len(hero.artifacts_held))
 
         self._init_prev_hero_counters()
-        
+
+        # Reset reward_fn internal state — these live on the env object (not EpisodeState)
+        # and are not touched by _init_prev_hero_counters, so they must be explicit here.
+        self._carrycycle_active = False
+        self._carrycycle_enter_launch_paid = False
+        self._carrycycle_enter_ready_paid = False
+        self._prev_target_key = "none"
+        self._prev_dist_to_target = float("inf")
+        self._prev_pattern_matches = 0.0
+        # Seed _prev_artifacts_held from actual preload so held_gain doesn't fire spuriously on step 1.
+        self._prev_artifacts_held = len(self.state.robots[self.controlled_robot_idx].artifacts_held)
+
         # Movement shaping: initialize previous hero position at episode start
         hero = self.state.robots[self.controlled_robot_idx]
         self._hero_prev_x = float(hero.x)
@@ -388,7 +419,7 @@ class DecodeEnv(gym.Env):
             move_input, turn_input = float(per_actions[i][0]), float(per_actions[i][1])
             pickup_cmds[i] = float(per_actions[i][2]) > 0.0
             launch_cmds[i] = float(per_actions[i][3]) > 0.5
-            push_gate_cmds[i] = float(per_actions[i][4]) > 0.0
+            push_gate_cmds[i] = float(per_actions[i][4]) > 0.5
 
             r.desired_v = move_input * cfg.physics.MOVE_SPEED
             r.desired_w = turn_input * cfg.physics.TURN_SPEED
@@ -572,6 +603,15 @@ class DecodeEnv(gym.Env):
         self.hero_illegal_throws += int(inc.get("hero_illegal_throws", 0))
         self.hero_minor_fouls += int(inc.get("hero_minor_fouls", 0))
         self.hero_major_fouls += int(inc.get("hero_major_fouls", 0))
+        self.hero_load_sum += int(inc.get("hero_load_sum", 0))
+        self.hero_push_attempts += int(inc.get("hero_push_attempts", 0))
+        self.hero_push_legal_success += int(inc.get("hero_push_legal_success", 0))
+        self.hero_push_wrong_gate_fouls += int(inc.get("hero_push_wrong_gate_fouls", 0))
+        self.hero_ramp_cleared_balls += int(inc.get("hero_ramp_cleared_balls", 0))
+        self.hero_major_foul_g419 += int(inc.get("hero_major_foul_g419", 0))
+        self.hero_major_foul_g418 += int(inc.get("hero_major_foul_g418", 0))
+        self.hero_major_foul_g417 += int(inc.get("hero_major_foul_g417", 0))
+        self.hero_major_foul_g416 += int(inc.get("hero_major_foul_g416", 0))
 
 
     def _assess_auto_pattern_end_of_auto(self):

@@ -2,10 +2,10 @@
 """
 Reward computation for DECODE RL environment.
 
-VERSION 10 (aligned with RewardWeights V10):
-- All V9 features (navigation, carry urgency, dry fire, anti-exploit, aim shaping)
-- Pattern matching: correct_color_pickup bonus, pattern_match_scored reward
-- Navigation targeting biased toward correct-color artifact (1.5× radius cap)
+VERSION 11 (aligned with RewardWeights V11):
+- Split foul penalty: minor_foul (3.0) + major_foul (9.0) replaces contact_foul (3.0 flat)
+- carry_step raised to 0.20 (done in reward_shaping.py) — this module unchanged for that
+- All V10 features: navigation, carry urgency, pattern matching, aim shaping
 - Optional debug logging: DECODE_REWARD_DEBUG=1
 
 All shaping weights come from src.reward_shaping.RewardWeights.
@@ -137,7 +137,6 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
     d_illegal = _delta_counter("hero_illegal_throws")
     d_minor_fouls = _delta_counter("hero_minor_fouls")
     d_major_fouls = _delta_counter("hero_major_fouls")
-    d_fouls = d_minor_fouls + d_major_fouls
     d_stuck = _delta_counter("hero_stuck_steps")
     d_spin = _delta_counter("hero_spin_steps")
 
@@ -396,9 +395,12 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
     if d_illegal > 0.0 and illegal_w != 0.0:
         reward -= illegal_w * float(d_illegal)
 
-    foul_w = float(getattr(w, "contact_foul", 0.0))
-    if d_fouls > 0.0 and foul_w != 0.0:
-        reward -= foul_w * float(d_fouls)
+    minor_foul_w = float(getattr(w, "minor_foul", 0.0))
+    if d_minor_fouls > 0.0 and minor_foul_w != 0.0:
+        reward -= minor_foul_w * float(d_minor_fouls)
+    major_foul_w = float(getattr(w, "major_foul", 0.0))
+    if d_major_fouls > 0.0 and major_foul_w != 0.0:
+        reward -= major_foul_w * float(d_major_fouls)
 
     # AUTO contact foul (G402.A) — separate heavier penalty for contacting
     # an opponent fully in their own half during AUTO.

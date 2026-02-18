@@ -1,7 +1,7 @@
 # Noah's Dojo Project Notes
 
 A module-by-module reference for the DECODE FTC robotics RL environment.
-Updated: 2026-02-17.
+Updated: 2026-02-18.
 
 ---
 
@@ -61,13 +61,19 @@ src/train_decode.py            ← DEPRECATED, redirects to train_ppo.py
 ## Source Modules (`src/`)
 
 ### `src/action_mask_wrapper.py`
-**Purpose:** Hard constraint that blocks illegal launch actions before they reach the env.
+**Purpose:** Hard constraints that block illegal actions before they reach the env.
 
 Wraps any Gymnasium env and overrides `step()`.
-On each call it checks whether the hero robot is in a legal launch zone (`env._launch_is_legal`).
-If the launch button (action[3] > 0.5) is pressed from an illegal position, the launch component is zeroed-out before stepping — the penalty is never incurred because the action is physically suppressed.
+Enforces two masks every step:
 
-Use case: optional training guard rail when you want the agent to never learn from illegal-throw experiences at all.
+1. **Launch mask** — if action[3] > 0.5 and the robot is NOT in a legal launch zone (`env._launch_is_legal`), the launch component is zeroed-out. Prevents G416 illegal-throw fouls.
+2. **Push mask** — if action[4] > 0.5 and obs[28] (`is_in_own_gate_zone`) is 0, the push component is set to −1. Prevents G417 wrong-gate fouls.
+
+Both masks share the same threshold (> 0.5) as the env's own action checks, so no action can slip through the gap.
+
+Counters: `masked_launches` and `masked_pushes` accumulate and reset on each episode.
+
+Use case: optional training guard rail when you want the agent to never learn from illegal-action penalties at all.
 
 ---
 
@@ -75,7 +81,15 @@ Use case: optional training guard rail when you want the agent to never learn fr
 **Purpose:** Live training dashboard (printed to terminal) + TensorBoard logging.
 
 One class:
-- **`DojoMetricsCallback`** — called every step and prints a rolling dashboard every `print_freq` episodes. Shows pickups, shots, launch points, hero funnel ratios (A/P, S/A, P/S), stuck/spin, minor/major fouls, and score/margin trends. Logs all `hero_*` and `auto_diag_*` metrics to TensorBoard.
+- **`DojoMetricsCallback`** — called every step and prints a rolling dashboard every `print_freq` episodes.
+
+Dashboard sections:
+- **OUTCOME** : win rate, margin, own/opp score
+- **PIPELINE** : picks, avg load, fire rate, shot accuracy, hero points, pattern matches, push attempts, push success %, ave balls per push
+- **DISCIPLINE** : minor/major fouls, foul points, stuck %, spin %; foul forensics (G419 launch into opp goal / G418 throw onto ramp / G417 push opp gate / G416 illegal scored)
+- **PPO** : policy gradient loss, value loss, entropy, KL, explained variance, steps/sec
+
+TensorBoard groups: `1_outcome / 2_pipeline / 3_discipline / 4_gate`.
 
 The callback reads hero stats from `info["hero_*"]` keys that `rl_interface.py` populates on every step.
 
@@ -162,14 +176,17 @@ Key functions:
 ---
 
 ### `src/interactions.py`
-**Purpose:** Execute pickup, launch, and gate interactions each step.
+**Purpose:** Execute pickup, launch, and gate interactions each step. Returns an `inc` counter dict that the engine accumulates onto `EpisodeState`.
 
 Key functions:
-- **`try_pickup(robot, state, cfg, rng)`** — if action[2] pressed and robot is near a loose artifact, pick it up into `robot.artifacts_held`. Opponent pre-staged pickup during AUTO is blocked by rule mask.
-- **`try_launch(robot, state, cfg, launch_legal_fn)`** — if action[3] pressed, fire the front artifact toward the ramp. Checks legality (G416). Increments `hero_shot_attempts` and `hero_shot_scored` on the env. Moves artifact to ramp if it lands.
-- **`try_gate(robot, state, cfg)`** — if action[4] pressed and robot is near the gate, push it open.
+- **`try_pickup(robot, state, cfg, rng)`** — if action[2] pressed and robot is near a loose artifact, pick it up into `robot.artifacts_held`. Opponent pre-staged pickup during AUTO is blocked by rule mask. Increments `hero_pick_success`.
+- **`try_launch(robot, state, cfg, launch_legal_fn)`** — if action[3] pressed, fire the front artifact toward the ramp. Checks legality; G416 (illegal throw that scored) triggers `hero_major_fouls` + `hero_major_foul_g416`. G419 (landed in opponent goal) triggers `hero_major_fouls` + `hero_major_foul_g419`. G418 (landed on opponent ramp) triggers `hero_major_fouls` + `hero_major_foul_g418`. Increments `hero_shot_attempts`, `hero_shot_scored`, `hero_launch_points`.
+- **`try_gate(robot, state, cfg)`** — if action[4] pressed and robot is near a gate:
+  - If near **own gate**: legal push, counts `hero_push_legal_success`. Captures `hero_ramp_cleared_balls` (number of artifacts knocked off the opponent's ramp by the gate opening). Also increments `hero_push_attempts`.
+  - If near **opponent gate**: G417 foul, counts `hero_major_fouls` + `hero_major_foul_g417` + `hero_push_wrong_gate_fouls`. Also increments `hero_push_attempts`.
 - **`move_artifact_to_tunnel(state, cfg, rng, artifact, alliance)`** — relocate an artifact to the tunnel + loading zone area (used after overflow or gate push).
-- **`resolve_fouls(state, cfg, ...)`** — calls fouls.py and applies foul consequences.
+
+Foul identity: `hero_major_foul_g419 + hero_major_foul_g418 + hero_major_foul_g417 + hero_major_foul_g416 == hero_major_fouls` (G416 is masked by ActionMaskWrapper so should always be 0 in practice).
 
 ---
 
@@ -231,39 +248,50 @@ Set env var `DECODE_REWARD_DEBUG=1` to print a breakdown every step.
 ---
 
 ### `src/reward_shaping.py`
-**Purpose:** Defines `RewardWeights` dataclass (VERSION 9 / V9) and `DEFAULT_REWARD_WEIGHTS`.
+**Purpose:** Defines `RewardWeights` dataclass (VERSION 11 / V11) and `DEFAULT_REWARD_WEIGHTS`.
 
-All reward multipliers live here. Key values (V8):
-- `shot_scored = 200.0` — large incentive to score
-- `dry_fire = -100.0` — strong penalty for empty-hand launches
-- `illegal_throw = -300.0` — very strong penalty for launching outside legal zone
-- `pick_success = 20.0` — reward for picking up an artifact
-- Navigation, stuck, spin, collision penalties in the −1 to −10 range.
+All reward multipliers live here. Key values (V11):
+- `shot_scored = 20.0` — scaled by ramp-fill load bonus at scoring time
+- `held_gain = 12.0` — milestone reward when artifact count increases
+- `enter_launch_legal = 4.0` — first entry into legal zone while carrying
+- `enter_shot_ready = 6.0` — proper aim achieved in launch zone
+- `carry_step = 0.20` — time pressure while carrying (net-negative camping at all carry counts)
+- `minor_foul = 3.0`, `major_foul = 9.0` — split foul penalties (replaces single `contact_foul`)
+- `correct_color_pickup = 4.0` — bonus when artifact color matches next motif position
+- `pattern_match_scored = 5.0` — reward when ramp pattern match count increases after scoring
+- Navigation, stuck, spin terms in the 0.05–0.5 range.
 
 This is the first file to edit when tuning reward incentives.
 
 ---
 
 ### `src/rl_interface.py`
-**Purpose:** Build the 28-element observation vector and the `info` dict.
+**Purpose:** Build the 29-element observation vector and the `info` dict.
 
 **Observation vector** (all in field coordinates, float32):
 ```
-[0] hero_x          [1] hero_y          [2] hero_angle
-[3] artifacts_held  [4..5] nearest_artifact_x,y
-[6..7] goal_x,y     [8..9] team_x,y
-[10..11] enemy0_x,y [12..13] enemy1_x,y
-[14] ramp_count     [15] gate_open
-[16] match_time     [17] red_score      [18] blue_score
-[19] period_one_hot×4 (AUTO/TRANS/TELEOP/ENDED)
-[23] launch_is_legal
-[24] nearest_artifact_dist
-[25] dist_to_goal
-[26] dist_to_team
-[27] hero_vel
+[0]  hero_x                    [1]  hero_y              [2]  hero_angle
+[3]  artifacts_held            [4]  nearest_artifact_x  [5]  nearest_artifact_y
+[6]  goal_x                    [7]  goal_y              [8]  ramp_count
+[9]  time_elapsed              [10] period_flag (0–3)
+[11..16] other_robots 3×(dx, dy) sorted by distance
+[17..19] held_artifact_colors (0=empty, 1=purple, 2=green per slot)
+[20] pattern_matches           (count_pattern_matches for own ramp)
+[21] is_in_legal_zone          (0/1 — can hero shoot legally?)
+[22] dist_to_goal              (euclidean distance to goal)
+[23] angle_error_to_goal       (signed heading error, radians)
+[24] nearest_artifact_color    (0=none, 1=purple, 2=green)
+[25] next_color_needed         (1=purple, 2=green — next motif slot)
+[26] own_score                 [27] opp_score
+[28] is_in_own_gate_zone       (0/1 — used by ActionMaskWrapper push mask)
 ```
 
 **`get_info(env)`** returns a flat dict of all hero counters, scores, period, motif, and derived ratios — used by callbacks and evaluation scripts.
+
+Key `info` keys added this session:
+`hero_push_attempts`, `hero_push_legal_success`, `hero_push_wrong_gate_fouls`,
+`hero_ramp_cleared_balls`, `hero_push_success_rate`,
+`hero_major_foul_g419`, `hero_major_foul_g418`, `hero_major_foul_g417`, `hero_major_foul_g416`.
 
 ---
 
@@ -371,11 +399,17 @@ Internal helpers:
 This is the engine that SB3's PPO trains against.
 
 #### EpisodeState dataclass
-All per-episode counters (`hero_steps`, `hero_shot_attempts`, `hero_shot_scored`, `hero_illegal_throws`, `hero_stuck_steps`, etc.) and HUD state are grouped in one `EpisodeState` object.
+All per-episode counters and HUD state are grouped in one `EpisodeState` object.
 `DecodeEnv.__getattr__` / `__setattr__` transparently forward reads and writes for these names to `self._episode`, so existing code using `env.hero_shot_attempts` still works unchanged.
 
+Core counters: `hero_steps`, `hero_shot_attempts`, `hero_shot_scored`, `hero_illegal_throws`, `hero_stuck_steps`, `hero_spin_steps`, `hero_collisions`, `hero_minor_fouls`, `hero_major_fouls`, `hero_launch_points`, `hero_load_sum`.
+
+Push telemetry: `hero_push_attempts`, `hero_push_legal_success`, `hero_push_wrong_gate_fouls`, `hero_ramp_cleared_balls`.
+
+Foul-cause forensics: `hero_major_foul_g419` (launch into opp goal), `hero_major_foul_g418` (throw onto opp ramp), `hero_major_foul_g417` (push opp gate), `hero_major_foul_g416` (illegal throw that scored — masked, should stay 0).
+
 #### `DecodeEnv.__init__`
-- Creates observation space: Box(28,) in range [−200, 200]
+- Creates observation space: Box(29,) in range [−200, 200]
 - Creates action space: Box(5,) in range [−1, 1]
 - Sets AI levels list `[HERO, TEAM, OPP1, OPP2]`
 - Does NOT create state or renderer yet
@@ -543,8 +577,8 @@ Depends on `tools/eval_common.py` which re-exports everything from `tools/eval_d
 
 Sections generated:
 - **A. Summary** — headline scores, illegal behaviour count, top/bottom metrics
-- **B. Performance** — side-by-side metrics vs baseline and vs previous RL run
-- **C. Cheating & Integrity** — illegal throws, fouls, teleport/clipping check, action flatlining (AUTO-only)
+- **B. Performance** — side-by-side metrics vs baseline and vs previous RL run; categories: Navigation, Pickup & Carry, Shooting, Scoring, Discipline, Gate
+- **C. Cheating & Integrity** — illegal throws, fouls (inc. G419/G418/G417/G416 forensics), teleport/clipping check, action flatlining (AUTO-only)
 - **D. Suggested Changes** — priority actions ranked by intensity
 - **E. Film Room** — video recordings of best/worst/most-illegal episodes
 - **F. Technical Details** — run config, artifact hashes, confidence intervals
@@ -627,7 +661,7 @@ Not the primary evaluation tool — use `evaluate.py` instead. Structurally simi
 
 ---
 
-## Key Bugs Fixed (This Session)
+## Key Bugs Fixed
 
 | Bug | File | Fix |
 |-----|------|-----|
@@ -637,6 +671,10 @@ Not the primary evaluation tool — use `evaluate.py` instead. Structurally simi
 | Wrong device on resume | `train_ppo.py` | `device="auto"` → `device="cuda"` |
 | TritonMissing crash | `train_ppo.py` | Removed all `torch.compile` code (Triton unavailable on Windows) |
 | Git mass M-files | `.gitattributes` | Created with `eol=lf` to fix `core.autocrlf=true` on NAS |
+| Push mask bypass (High) | `robotzoo_3_7.py` | Push threshold `> 0.0` → `> 0.5` to match ActionMaskWrapper |
+| Incomplete foul forensics | `interactions.py` | Added `hero_major_foul_g416` counter to complete G4xx identity |
+| evaluate.py missing metrics | `eval_decode.py`, `evaluate.py` | Added push telemetry + foul forensics to all 3 snapshot lists and metric categories |
+| Obs space mismatch | `robotzoo_3_7.py` | Obs space expanded 28→29 (obs[28] = is_in_own_gate_zone); existing checkpoints incompatible |
 
 ---
 
