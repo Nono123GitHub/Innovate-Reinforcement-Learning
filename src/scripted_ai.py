@@ -43,7 +43,8 @@ def simple_scripted_policy(
             py_rng.uniform(-1, 1),   # turn
             1.0 if py_rng.random() > 0.7 else 0.0,  # pickup
             1.0 if py_rng.random() > 0.9 else 0.0,  # launch
-            0.0                      # gate
+            0.0,                     # gate
+            0.0,                     # ball_sel (slot 0 default)
         ], dtype=np.float32)
     # Stuck-tracking (per-env if a dict is provided via debug_out)
     # ----------------------------------------------------------
@@ -66,7 +67,8 @@ def simple_scripted_policy(
     # ========================================
     # COMMON SETUP (for BASIC, SMART, EXPERT)
     # ========================================
-    action = np.array([0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    action = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    # action layout: [move, turn, pickup, launch, gate, ball_sel]
     aiming_at_goal = False
     nav_x, nav_y = robot.x, robot.y
     turn_x, turn_y = robot.x, robot.y
@@ -817,6 +819,26 @@ def simple_scripted_policy(
     if shoot_ready:
         action[0] = 0.0
         action[3] = 1.0
+        # Select the best ball slot for pattern matching (SMART / EXPERT only).
+        # BASIC fires whatever is held (slot 0 default).
+        if level in (AILevel.SMART, AILevel.EXPERT) and robot.artifacts_held and state.motif:
+            ramp_count = ramp.count()
+            expected_full = state.motif * 3   # e.g. "PGP" → "PGPPGPPGP"
+            if ramp_count < len(expected_full):
+                needed = expected_full[ramp_count]  # 'P' or 'G'
+                from src.decode_types import ArtifactColor
+                best_slot = 0
+                for slot_i, held_art in enumerate(robot.artifacts_held):
+                    color_ok = (needed == "P") == (held_art.color == ArtifactColor.PURPLE)
+                    if color_ok:
+                        best_slot = slot_i
+                        break  # first matching slot is best
+                # Map slot index to action[5] continuous value:
+                # slot 0 → -0.67 (centre of [-1,-0.33]),
+                # slot 1 →  0.0  (centre of [-0.33,+0.33]),
+                # slot 2 → +0.67 (centre of [+0.33,+1])
+                _slot_to_a5 = [-0.67, 0.0, 0.67]
+                action[5] = _slot_to_a5[min(best_slot, 2)]
     else:
         if aiming_at_goal:
             action[0] = 0.20 if abs(angle_diff) < 0.35 else 0.10

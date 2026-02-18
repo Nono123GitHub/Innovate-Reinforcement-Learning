@@ -198,10 +198,18 @@ class DecodeEnv(gym.Env):
         )
 
         self.action_space = spaces.Box(
-            low=np.array([-1, -1, -1, -1, -1], dtype=np.float32),
-            high=np.array([1, 1, 1, 1, 1], dtype=np.float32),
+            low=np.array([-1, -1, -1, -1, -1, -1], dtype=np.float32),
+            high=np.array([ 1,  1,  1,  1,  1,  1], dtype=np.float32),
             dtype=np.float32,
         )
+        # Action layout:
+        #   [0] move      [-1,1]  forward/back thrust
+        #   [1] turn      [-1,1]  rotational thrust
+        #   [2] pickup    [-1,1]  > 0.0 = pick up nearest artifact
+        #   [3] launch    [-1,1]  > 0.5 = fire (masked by ActionMaskWrapper)
+        #   [4] push_gate [-1,1]  > 0.5 = push own gate (masked by ActionMaskWrapper)
+        #   [5] ball_sel  [-1,1]  selects which held ball to fire:
+        #                         [-1,-0.33) = slot 0, [-0.33,+0.33] = slot 1, (+0.33,+1] = slot 2
 
         self.state: Optional[GameState] = None
         self.npc_policy_fn = None
@@ -382,8 +390,8 @@ class DecodeEnv(gym.Env):
         dt = cfg.physics.DT
         robots = self.state.robots
         n = len(robots)
-        per_actions = np.zeros((n, 5), dtype=np.float32)
-        
+        per_actions = np.zeros((n, 6), dtype=np.float32)
+
         for i, r in enumerate(robots):
             if i == self.controlled_robot_idx:
                 a = np.asarray(action, dtype=np.float32).reshape(-1)
@@ -400,11 +408,11 @@ class DecodeEnv(gym.Env):
                     )
                     a = np.asarray(a, dtype=np.float32).reshape(-1)
                 else:
-                    a = np.zeros(5, dtype=np.float32)
-            
-            if a.shape[0] != 5:
-                raise ValueError(f"Action for robot {i} must be length 5 (got {a.shape})")
-            per_actions[i, :] = a
+                    a = np.zeros(6, dtype=np.float32)
+
+            if a.shape[0] not in (5, 6):
+                raise ValueError(f"Action for robot {i} must be length 5 or 6 (got {a.shape})")
+            per_actions[i, :a.shape[0]] = a
 
         # TRANSITION and post-match settling are non-active periods for robot control.
         if self.state.period in (GamePeriod.TRANSITION, GamePeriod.ENDED):
@@ -413,13 +421,25 @@ class DecodeEnv(gym.Env):
         pickup_cmds = [False] * n
         launch_cmds = [False] * n
         push_gate_cmds = [False] * n
-    # Require the agent to push the "button" harder (e.g. > 0.5).
-    # Since initialization is N(0,1), > 0.5 happens only ~30% of time, reducing initial spam.
+        ball_select_cmds = [0] * n
+        # Require the agent to push the "button" harder (e.g. > 0.5).
+        # Since initialization is N(0,1), > 0.5 happens only ~30% of time, reducing initial spam.
         for i, r in enumerate(robots):
             move_input, turn_input = float(per_actions[i][0]), float(per_actions[i][1])
             pickup_cmds[i] = float(per_actions[i][2]) > 0.0
             launch_cmds[i] = float(per_actions[i][3]) > 0.5
             push_gate_cmds[i] = float(per_actions[i][4]) > 0.5
+
+            # Ball selection: map action[5] in [-1,1] → slot index [0, len(held)-1].
+            # [-1,-0.33)=slot 0, [-0.33,+0.33]=slot 1, (+0.33,+1]=slot 2
+            raw_sel = float(per_actions[i][5])
+            n_held = len(r.artifacts_held)
+            if n_held == 0:
+                ball_select_cmds[i] = 0
+            else:
+                t = (raw_sel + 1.0) / 2.0        # map [-1,1] → [0,1]
+                idx = int(t * n_held)             # [0, n_held]
+                ball_select_cmds[i] = min(idx, n_held - 1)
 
             r.desired_v = move_input * cfg.physics.MOVE_SPEED
             r.desired_w = turn_input * cfg.physics.TURN_SPEED
@@ -524,7 +544,7 @@ class DecodeEnv(gym.Env):
 
         if self.state.period not in (GamePeriod.TRANSITION, GamePeriod.ENDED):
             for i, r in enumerate(robots):
-                self._apply_interactions(i, r, pickup_cmds[i], launch_cmds[i], push_gate_cmds[i])
+                self._apply_interactions(i, r, pickup_cmds[i], launch_cmds[i], push_gate_cmds[i], ball_select_cmds[i])
 
         for gate in (self.state.red_gate, self.state.blue_gate):
             if gate.cooldown_remaining > 0:
@@ -581,7 +601,7 @@ class DecodeEnv(gym.Env):
         )
         return self._get_obs(), self._calculate_reward(), terminated, False, self._get_info()
 
-    def _apply_interactions(self, robot_idx, r, pickup_cmd, launch_cmd, push_gate_cmd):
+    def _apply_interactions(self, robot_idx, r, pickup_cmd, launch_cmd, push_gate_cmd, ball_select_idx: int = 0):
         # Interaction logic extracted to src/interactions.py (and src/fouls.py for diagnostics)
         inc = interactions.apply_interactions(
             state=self.state,
@@ -593,6 +613,7 @@ class DecodeEnv(gym.Env):
             push=bool(push_gate_cmd),
             launch_is_legal_fn=self._launch_is_legal,
             np_random=self.np_random,
+            ball_select_idx=int(ball_select_idx),
         )
 
         # "Hero" counters are tracked for the controlled robot only (inc values are 0 for others).

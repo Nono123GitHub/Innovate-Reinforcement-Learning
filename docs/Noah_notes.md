@@ -373,7 +373,7 @@ Key class `PygameRenderer`:
 ### `src/scripted_ai.py`
 **Purpose:** Rule-based robot controller used for all non-hero robots during training and evaluation.
 
-Single function **`simple_scripted_policy(robot, state, cfg, ..., level)`** that returns a 5-element action array `[move, turn, pickup, launch, gate]`.
+Single function **`simple_scripted_policy(robot, state, cfg, ..., level)`** that returns a 6-element action array `[move, turn, pickup, launch, gate, ball_sel]`.
 
 Four difficulty levels:
 
@@ -410,7 +410,9 @@ Foul-cause forensics: `hero_major_foul_g419` (launch into opp goal), `hero_major
 
 #### `DecodeEnv.__init__`
 - Creates observation space: Box(29,) in range [−200, 200]
-- Creates action space: Box(5,) in range [−1, 1]
+- Creates action space: Box(6,) in range [−1, 1]
+  - `[0]` move, `[1]` turn, `[2]` pickup, `[3]` launch, `[4]` push_gate, `[5]` ball_sel
+  - `ball_sel` maps to held-ball slot: [-1,-0.33)=slot 0, [-0.33,+0.33]=slot 1, (+0.33,+1]=slot 2
 - Sets AI levels list `[HERO, TEAM, OPP1, OPP2]`
 - Does NOT create state or renderer yet
 

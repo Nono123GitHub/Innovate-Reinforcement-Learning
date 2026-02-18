@@ -55,9 +55,10 @@ class ActionMaskWrapper(gym.ActionWrapper):
         Mask invalid actions before environment receives them.
 
         Args:
-            action: [vx, vy, omega, launch, push_gate]
+            action: [move, turn, pickup, launch, push_gate, ball_sel]
                    launch is action[3], triggers if > 0.5
                    push_gate is action[4], triggers if > 0.5
+                   ball_sel is action[5], passed through unmodified (env clamps to valid slot)
 
         Returns:
             Masked action with invalid actions prevented

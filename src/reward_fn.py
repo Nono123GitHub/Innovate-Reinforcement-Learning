@@ -271,21 +271,32 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
     if d_held > 0 and held_gain != 0.0:
         reward += held_gain * float(d_held)
 
-    # Color-correct pickup bonus: reward picking up the artifact that matches the next motif position.
-    # Fires on top of held_gain. No penalty for wrong color — just a bonus for correct.
-    # Uses offset to account for artifacts already held (they'll be scored FIFO before this one).
+    # Color-correct pickup bonus: reward picking up an artifact whose color is needed
+    # in any remaining unfilled motif slot (accounting for what is currently held).
+    # With ball-selection shooting the agent can fire any slot in any order, so we
+    # check whether the new ball's color appears anywhere in the remaining pattern
+    # rather than at a specific FIFO position.
     correct_pickup_w = float(getattr(w, "correct_color_pickup", 0.0))
     if d_held > 0 and correct_pickup_w != 0.0:
         newly_picked = robot.artifacts_held[-d_held:]
-        for i, a in enumerate(newly_picked):
-            # prev_held artifacts are ahead in FIFO queue, plus any earlier new pickups
-            slot_offset = prev_held + i
-            expected_color = _next_expected_color(env, robot, offset=slot_offset)
-            if expected_color is not None and a.color == expected_color:
+        motif_str = getattr(env.state, "motif", "")
+        is_red_r = _alliance_name(getattr(robot, "alliance", "")) == "RED"
+        ramp_r = env.state.red_ramp if is_red_r else env.state.blue_ramp
+        ramp_fill = ramp_r.count()
+        if motif_str:
+            expected_full = motif_str * 3      # e.g. "PGP" → "PGPPGPPGP"
+            # Remaining slots = from current ramp fill up to ramp fill + inventory (next to be placed)
+            held_after = len(robot.artifacts_held)
+            remaining_needed = set(expected_full[ramp_fill: ramp_fill + held_after + 1])
+        else:
+            remaining_needed = set()
+        for a in newly_picked:
+            color_char = "P" if a.color == ArtifactColor.PURPLE else "G"
+            if color_char in remaining_needed:
                 reward += correct_pickup_w
                 if DEBUG:
                     print(f"[REWARD] CORRECT COLOR PICKUP: +{correct_pickup_w} "
-                          f"(slot {slot_offset}, got {a.color.value}, needed {expected_color.value})")
+                          f"(got {a.color.value}, needed in {remaining_needed})")
 
     env._prev_artifacts_held = cur_held
 

@@ -41,7 +41,8 @@ def get_obs(env) -> np.ndarray:
     [9]  time_elapsed
     [10] period_flag
     [11-16] other_robots (3x dx,dy)
-    [17-19] held_artifact_colors
+    [17-19] held_artifact_colors per slot (0=empty,1=purple,2=green)
+            slot 0 → fire with action[5]≈-1, slot 1 → action[5]≈0, slot 2 → action[5]≈+1
     [20] pattern_matches
     [21] is_in_legal_zone             (0/1 — can I shoot legally?)
     [22] dist_to_goal                 (euclidean distance to goal)

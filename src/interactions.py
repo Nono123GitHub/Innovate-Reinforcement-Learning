@@ -104,12 +104,17 @@ def apply_interactions(
     push: bool,
     launch_is_legal_fn,
     np_random: Any,
+    ball_select_idx: int = 0,
 ) -> Dict[str, int]:
     """Apply pickup/launch/gate interactions for one robot for this step.
 
     IMPORTANT:
     - "Hero" counters (returned in `inc`) are updated for the controlled robot in ALL periods.
     - AUTO/TRANSITION diagnostics in GameState are only updated while auto_diag_locked is False.
+
+    ball_select_idx: which slot in robot.artifacts_held to fire (0=oldest, 1, 2).
+    Clamped to [0, len(held)-1] at call site. Enables pattern-selective shooting
+    (fire the ball that best matches the next motif position).
     """
     inc: Dict[str, int] = {
         "hero_pick_success": 0,
@@ -240,8 +245,11 @@ def apply_interactions(
         would_score_opponent_goal = (goal_choice is not None) and (goal_choice[0] != robot.alliance)
         scored_in_own_goal = (goal_choice is not None) and (goal_choice[0] == robot.alliance)
 
-        # Always consume exactly one artifact when launch is pressed while holding.
-        art = robot.artifacts_held.pop(0)
+        # Consume the selected artifact slot (clamped to valid range).
+        # ball_select_idx=0 matches legacy FIFO behaviour; other values enable
+        # pattern-selective shooting (agent chooses which held ball to fire).
+        idx = min(max(ball_select_idx, 0), len(robot.artifacts_held) - 1)
+        art = robot.artifacts_held.pop(idx)
         art.pre_staged = False
         art.side = None
 
