@@ -116,6 +116,13 @@ def integrate_and_collide(
     min_dist = cfg.field.ROBOT_RADIUS * 2.0
 
     n = len(robots)
+
+    # Snapshot positions before collision loop so we can cap total push per robot.
+    # Without this, a robot caught between N robots receives N × per-pair push, which
+    # stacks and can far exceed the teleport_bound (e.g. 3-way push: 3 × 3.0 = 9.0 extra).
+    pre_col_x = [r.x for r in robots]
+    pre_col_y = [r.y for r in robots]
+
     for i in range(n):
         for j in range(i + 1, n):
             r1, r2 = robots[i], robots[j]
@@ -132,12 +139,27 @@ def integrate_and_collide(
                 overlap = min_dist - dist
                 nx = dx / dist
                 ny = dy / dist
+                # Per-pair push: half the overlap, no cap needed here since we cap
+                # the per-robot TOTAL push below.
                 push = overlap * 0.5
 
                 r1.x += nx * push
                 r1.y += ny * push
                 r2.x -= nx * push
                 r2.y -= ny * push
+
+    # Cap TOTAL push displacement per robot.
+    # Budget: teleport_bound (MOVE_SPEED*DT*1.75 = 8.4) - max_vel_displacement (4.8) = 3.6.
+    # Use 3.0 for a 0.6-unit margin, matching the original per-pair intent.
+    _PUSH_CAP = 3.0
+    for i, r in enumerate(robots):
+        pdx = r.x - pre_col_x[i]
+        pdy = r.y - pre_col_y[i]
+        push_mag = math.hypot(pdx, pdy)
+        if push_mag > _PUSH_CAP and push_mag > 1e-9:
+            scale = _PUSH_CAP / push_mag
+            r.x = pre_col_x[i] + pdx * scale
+            r.y = pre_col_y[i] + pdy * scale
 
     
     # Final clamp after collision pushes + HARD CONSTRAINT ramp block

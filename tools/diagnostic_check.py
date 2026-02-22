@@ -181,6 +181,67 @@ try:
 except Exception as e:
     print(f"SKIP: VecNormalize check ({e})")
 
+print("\n6. BALL-SEL OVERRIDE CHECK")
+print("-" * 70)
+env2 = make_decode_env(
+    render_mode=None,
+    cfg=None,
+    reward_weights=DEFAULT_REWARD_WEIGHTS,
+    npc_policy_fn=None,
+    hero_level=AILevel.SMART,
+    opp_level=AILevel.SMART,
+    controlled_robot_idx=0,
+)
+env2 = ActionMaskWrapper(env2)
+base2 = env2.unwrapped
+
+obs, info = env2.reset(seed=99)
+robot2 = base2.state.robots[base2.controlled_robot_idx]
+motif = base2.state.motif
+preloaded = [a.color for a in robot2.artifacts_held]
+print(f"motif: {motif}")
+print(f"preloaded colors: {[c.name for c in preloaded]} (expected motif slots {list(motif[:len(preloaded)])})")
+
+# Verify preload matches motif
+preload_ok = all(
+    (c == ArtifactColor.PURPLE) == (motif[i] == "P")
+    for i, c in enumerate(preloaded)
+    if i < len(motif)
+)
+print(f"preload matches motif: {preload_ok}")
+
+# Move hero to legal launch position and fire 3 balls with WRONG action[5]=0.99
+ok_pose2 = _place_legal_shot_pose(base2, robot2)
+if not ok_pose2:
+    print("WARNING: could not find legal launch pose for ball-sel override test")
+else:
+    _reset_hero_counters(base2)
+    base2.hero_shot_color_match = 0
+    base2.hero_shot_color_miss = 0
+
+    total_match = 0
+    total_miss = 0
+    for shot_num in range(3):
+        if len(robot2.artifacts_held) == 0:
+            break
+        # Force WRONG action[5]=0.99 (slot 2); override should correct it
+        action_wrong_sel = np.array([0, 0, 0, 1.0, 0, 0.99], dtype=np.float32)
+        obs2, r2, term2, trunc2, info2 = env2.step(action_wrong_sel)
+        total_match = int(base2.hero_shot_color_match)
+        total_miss = int(base2.hero_shot_color_miss)
+        scored = int(base2.hero_shot_scored)
+        print(f"  shot {shot_num+1}: scored={scored}, color_match={total_match}, color_miss={total_miss}, held_remaining={len(robot2.artifacts_held)}")
+
+    print(f"Final: hero_shot_color_match={total_match}, hero_shot_color_miss={total_miss}")
+    if total_match == 3 and total_miss == 0:
+        print("PASS: ball-sel override fires all 3 shots in correct motif color order")
+    elif total_miss == 0 and total_match > 0:
+        print(f"PARTIAL PASS: {total_match}/3 shots matched (check if all 3 fired)")
+    else:
+        print(f"WARNING: {total_miss} color misses — override may not be working correctly")
+
+env2.close()
+
 print("\n" + "=" * 70)
 print("DIAGNOSTIC CHECK COMPLETE")
 print("=" * 70)

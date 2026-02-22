@@ -1,14 +1,17 @@
 """RL reward shaping weights. Single source of truth for reward knobs.
 
-VERSION 11: Split foul penalties + camping profit fix.
+VERSION 12: Fix pick-fouls, teleport, and contact-foul precursor.
 
-Key changes from V10:
-- contact_foul (single weight) → minor_foul + major_foul (separate weights)
-  Rationale: game costs 5 pts (minor) vs 15 pts (major); equal penalties undertune major fouls.
-  Values: minor_foul=3.0 (unchanged effective rate), major_foul=9.0 (3× ratio, matches game cost).
-- carry_step: 0.05 → 0.20
-  Rationale: net per-step reward while stationary+aimed was +0.12 (profitable camping).
-  At 0.20 the net is negative for all carry counts (1–3 balls).
+Key changes from V11:
+- auto_opponent_proximity_step: 0.03 → 0.12
+  Rationale: 0.03 was too weak to deter AUTO field-crossing; 0.12 makes approach meaningfully
+  expensive relative to approach_target (0.08), flipping the net incentive to avoid opponents.
+- pick_foul_blocked: NEW (2.0)
+  Rationale: agent averages 24.85 blocked G402.B pickup attempts/episode with zero signal to stop.
+  Penalty provides the learning signal; obs + reward-target filtering (reward_fn.py, rl_interface.py)
+  remove the positive pull toward these artifacts.
+- physics_step.py: collision push capped at 3.0 per robot (was uncapped overlap*0.5, worst ~9).
+  Rationale: teleport_flag triggered in 15/100 episodes; cap keeps max displacement < 8.4 bound.
 """
 from __future__ import annotations
 from dataclasses import dataclass
@@ -63,8 +66,9 @@ class RewardWeights:
     minor_foul: float = 3.0 # Sparse - minor foul (5 game pts); replaces contact_foul
     major_foul: float = 9.0 # Sparse - major foul (15 game pts); 3× minor, matches game cost ratio
     auto_contact_foul: float = 8.0 # Sparse - AUTO G402.A foul (contacting opponent fully in own half)
-    auto_opponent_proximity_step: float = 0.03 # Dense - penalty when moving toward nearby opponent robot
+    auto_opponent_proximity_step: float = 0.12 # Dense - penalty when moving toward nearby opponent robot (↑ from 0.03; makes approach net-negative vs approach_target=0.08)
     auto_opponent_proximity_radius: float = 30.0 # Threshold - distance within which proximity penalty activates (~1.7× ROBOT_SIDE)
+    pick_foul_blocked: float = 2.0 # Sparse - penalty per G402.B blocked pickup attempt (agent tried to grab opponent pre-staged artifact during AUTO)
     illegal_throw: float = 0.0 # MASKED by ActionMaskWrapper — launch blocked outside legal zone
     dry_fire: float = 0.0 # MASKED by ActionMaskWrapper — launch blocked when empty
 

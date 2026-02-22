@@ -351,7 +351,7 @@ class DecodeEnv(gym.Env):
         enemy0 = Robot(Alliance.BLUE, 0, e0x, e0y, angle=e0a)
         enemy1 = Robot(Alliance.BLUE, 1, e1x, e1y, angle=e1a)
 
-        staging.assign_hero_preloads(artifacts, hero, self._py_rng)
+        staging.assign_hero_preloads(artifacts, hero, self._py_rng, motif=self.state.motif)
 
         object.__setattr__(self.state, "robots", [hero, team, enemy0, enemy1])
 
@@ -449,6 +449,21 @@ class DecodeEnv(gym.Env):
             else:
                 slot = 2
             ball_select_cmds[i] = min(slot, max(0, n_held - 1))
+
+            # RL hero: override action[5] with deterministic motif-optimal slot selection.
+            # Preloaded balls are already in motif order; this guarantees the correct ball
+            # is always fired regardless of what action[5] the policy outputs.
+            # Identical logic to scripted SMART/EXPERT — no learning needed here.
+            if i == self.controlled_robot_idx and r.artifacts_held and self.state.motif:
+                _ramp = self.state.red_ramp if r.alliance == Alliance.RED else self.state.blue_ramp
+                _expected_full = self.state.motif * 3
+                _ramp_count = _ramp.count()
+                if _ramp_count < len(_expected_full):
+                    _needed = _expected_full[_ramp_count]
+                    for _k, _held_art in enumerate(r.artifacts_held):
+                        if (_needed == "P") == (_held_art.color == ArtifactColor.PURPLE):
+                            ball_select_cmds[i] = _k
+                            break
 
             r.desired_v = move_input * cfg.physics.MOVE_SPEED
             r.desired_w = turn_input * cfg.physics.TURN_SPEED

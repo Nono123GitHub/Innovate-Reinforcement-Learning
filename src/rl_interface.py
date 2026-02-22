@@ -33,8 +33,8 @@ def get_obs(env) -> np.ndarray:
     [1]  robot.y
     [2]  robot.angle
     [3]  artifacts_held count          (ActionMaskWrapper reads this)
-    [4]  nearest_artifact_x
-    [5]  nearest_artifact_y
+    [4]  nearest_artifact_x  (nearest on-field artifact, any color)
+    [5]  nearest_artifact_y  (same)
     [6]  goal_x
     [7]  goal_y
     [8]  ramp_count
@@ -47,7 +47,7 @@ def get_obs(env) -> np.ndarray:
     [21] is_in_legal_zone             (0/1 — can I shoot legally?)
     [22] dist_to_goal                 (euclidean distance to goal)
     [23] angle_error_to_goal          (signed heading error, radians)
-    [24] nearest_artifact_color       (0=none, 1=purple, 2=green)
+    [24] nearest_artifact_color        (0=none, 1=purple, 2=green)
     [25] next_color_needed            (1=purple, 2=green)
     [26] own_score                    (strategic awareness)
     [27] opp_score                    (strategic awareness)
@@ -55,18 +55,26 @@ def get_obs(env) -> np.ndarray:
     """
     robot = env.state.robots[env.controlled_robot_idx]
 
+    goal_pos = env.cfg.field.RED_GOAL_POS if robot.alliance == Alliance.RED else env.cfg.field.BLUE_GOAL_POS
+    ramp = env.state.red_ramp if robot.alliance == Alliance.RED else env.state.blue_ramp
+
     # --- Nearest artifact (position + color) ---
+    # obs[4]/[5]: nearest any-color on-field artifact. During AUTO, skip opponent pre-staged
+    # artifacts (ungrabbable; avg 24.85 blocked pickups/ep without this filter).
+    # The policy uses obs[24] (color of nearest) + obs[25] (next color needed) to decide
+    # whether to pick up the nearest ball or seek a different one.
     nx, ny, min_d = 72.0, 72.0, float("inf")
     nearest_color = 0.0  # 0=none in range
+    _obs_in_auto = env.state.period == GamePeriod.AUTONOMOUS
     for a in env.state.artifacts:
+        if (_obs_in_auto and getattr(a, "pre_staged", False)
+                and getattr(a, "side", robot.alliance) != robot.alliance):
+            continue
         if 0 <= a.x <= env.cfg.field.FIELD_SIZE and 0 <= a.y <= env.cfg.field.FIELD_SIZE:
             d = math.hypot(a.x - robot.x, a.y - robot.y)
             if d < min_d:
                 min_d, nx, ny = d, a.x, a.y
                 nearest_color = 1.0 if a.color == ArtifactColor.PURPLE else 2.0
-
-    goal_pos = env.cfg.field.RED_GOAL_POS if robot.alliance == Alliance.RED else env.cfg.field.BLUE_GOAL_POS
-    ramp = env.state.red_ramp if robot.alliance == Alliance.RED else env.state.blue_ramp
 
     p_flag = {
         GamePeriod.AUTONOMOUS: 0,
@@ -224,8 +232,9 @@ def get_info(env) -> Dict[str, Any]:
     info["hero_collisions"] = float(getattr(env, "hero_collisions", 0.0))
     info["hero_minor_fouls"] = float(getattr(env, "hero_minor_fouls", 0.0))
     info["hero_major_fouls"] = float(getattr(env, "hero_major_fouls", 0.0))
-    # Backward-compatible alias: total foul count now derives from minor+major.
-    info["hero_contact_fouls"] = info["hero_minor_fouls"] + info["hero_major_fouls"]
+    # hero_contact_fouls = G402.A auto-contact only (read from EpisodeState, not a minor+major sum).
+    # Previously this was computed as minor+major which incorrectly included G418/G419 events.
+    info["hero_contact_fouls"] = float(getattr(env, "hero_contact_fouls", 0.0))
     info["hero_foul_points"] = 5.0 * info["hero_minor_fouls"] + 15.0 * info["hero_major_fouls"]
     info["hero_pick_success"] = float(getattr(env, "hero_pick_success", 0.0))
     info["hero_shot_attempts"] = float(getattr(env, "hero_shot_attempts", 0.0))

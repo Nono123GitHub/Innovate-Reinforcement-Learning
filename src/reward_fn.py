@@ -116,7 +116,7 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
     1. Scoring (shot_scored × load_bonus): 20-60 reward - DOMINANT
     2. Pickup (held_gain + correct_color_pickup): 12-16 per artifact - KEY MILESTONE
     3. Pattern match gain: +5 per ramp match increase after scoring
-    4. Navigation (approach/orient/aim): Dense breadcrumbs, urgency-scaled, color-biased targeting
+    4. Navigation (approach/orient/aim): Dense breadcrumbs, urgency-scaled, nearest-any-color targeting
     5. Penalties: stuck/spin/foul dense shaping; dry_fire/illegal MASKED by ActionMaskWrapper
     """
     w = weights if weights is not None else getattr(env, "reward_w", None) or DEFAULT_REWARD_WEIGHTS
@@ -200,35 +200,32 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
         tx, ty = _goal_pos_for_robot(env, robot)
         target_key = "goal"
     else:
-        # Empty: target is nearest on-field artifact, biased toward correct color.
-        # Prefer correct-color artifact if within 1.5× distance of absolute nearest.
+        # Empty: target is nearest any-color on-field artifact.
+        # Color optimization happens at launch time via ball-sel override — the policy
+        # should pick up whatever is closest to maximize pick efficiency. With a teammate
+        # scoring simultaneously, the "correct" color slot shifts unpredictably, so
+        # pre-optimizing at pick-up time is counterproductive. The policy learns color
+        # awareness through the pattern_score reward (3pt classified vs 1pt overflow).
         fs = float(env.cfg.field.FIELD_SIZE)
         nearest_dist = float("inf")
         nx: float | None = None
         ny: float | None = None
-        correct_dist = float("inf")
-        cx: float | None = None
-        cy: float | None = None
-        expected_color = _next_expected_color(env, robot, offset=held_count)
+        _in_auto = env.state.period == GamePeriod.AUTONOMOUS
         for a in env.state.artifacts:
             ax = float(a.x)
             ay = float(a.y)
+            # During AUTO: skip opponent pre-staged artifacts — they're ungrabbable and
+            # targeting them gives approach reward for futile trips (avg 24.85 blocked/ep).
+            if (_in_auto and getattr(a, "pre_staged", False)
+                    and getattr(a, "side", robot.alliance) != robot.alliance):
+                continue
             if 0.0 <= ax <= fs and 0.0 <= ay <= fs:
                 d = math.hypot(ax - rx, ay - ry)
                 if d < nearest_dist:
                     nearest_dist = d
                     nx = ax
                     ny = ay
-                if expected_color is not None and a.color == expected_color and d < correct_dist:
-                    correct_dist = d
-                    cx = ax
-                    cy = ay
-        # Use correct-color target if within 1.5× nearest distance
-        if cx is not None and cy is not None and correct_dist <= 1.5 * nearest_dist:
-            tx = cx
-            ty = cy
-            target_key = f"art:{cx:.4f},{cy:.4f}"
-        elif nx is not None and ny is not None:
+        if nx is not None and ny is not None:
             tx = nx
             ty = ny
             target_key = f"art:{nx:.4f},{ny:.4f}"
@@ -496,6 +493,18 @@ def compute_reward(env: Any, weights: RewardWeights | None = None) -> float:
                     # Scale: stronger when closer (linear falloff)
                     closeness = 1.0 - (dist_opp / prox_radius)
                     reward -= prox_w * fwd_toward * closeness
+
+    # Blocked pre-staged pickup penalty (AUTO G402.B) — fires when agent tries to grab an
+    # opponent pre-staged artifact; approach-target filtering (above) removes the positive pull,
+    # this penalty adds an explicit negative signal to reinforce avoidance.
+    pick_blocked_w = float(getattr(w, "pick_foul_blocked", 0.0))
+    if pick_blocked_w != 0.0:
+        cur_blocked = float(getattr(env.state, "blocked_prestaged_pickup_hero", 0.0))
+        prev_blocked = float(getattr(env, "_prev_blocked_prestaged_hero", 0.0))
+        d_blocked = cur_blocked - prev_blocked
+        if d_blocked > 0.0:
+            reward -= pick_blocked_w * d_blocked
+        env._prev_blocked_prestaged_hero = cur_blocked
 
     stuck_w = float(getattr(w, "stuck_step", 0.0))
     if d_stuck > 0.0 and stuck_w != 0.0:

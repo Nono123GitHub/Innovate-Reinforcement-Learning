@@ -119,8 +119,6 @@ _KNOB_MAP: List[Tuple[List[str], List[str], str]] = [
      ["leave_earned"], "leave incentive"),
     (["tries", "shot attempts", "not attempting", "PRODUCTIVITY: TRIES", "shot_attempts"], 
      ["shot_attempt"], "shot attempts"),
-    (["convert", "not converting", "STRATEGY: convert", "convert_ratio"], 
-     ["shot_scored", "shot_attempt", "enter_shot_ready"], "conversion efficiency"),
     (["foul", "aggressive", "DISCIPLINE: FOULS", "minor_foul", "major_foul"],
      ["minor_foul", "major_foul"], "foul penalties"),
     # illegal_throw weight is permanently 0 (hard-masked by ActionMaskWrapper); no tunable knob.
@@ -260,8 +258,6 @@ def compute_extended_metrics(
     add_metric("Pick Success", "hero_pick_success", "Pickup & Carry", higher_is_better=True)
     add_metric("Hero Attempts/Pick", "hero_attempts_per_pick", "Pickup & Carry", higher_is_better=True)
     add_metric("Leave Count", "hud.own.leave_count", "Pickup & Carry", higher_is_better=True)
-    add_metric("Convert Ratio", "convert_ratio_launchpts_per_pick", "Pickup & Carry", higher_is_better=True)
-    
     # Shooting metrics
     add_metric("Shot Attempts", "hero_shot_attempts", "Shooting", higher_is_better=True)
     add_metric("Shots Scored", "hero_shot_scored", "Shooting", higher_is_better=True)
@@ -1615,8 +1611,9 @@ Examples:
     ap.set_defaults(videos=True)
     ap.add_argument("--no-videos", action="store_false", dest="videos",
                     help="Skip video recording.")
-    ap.add_argument("--tensorboard", action="store_true", default=False,
-                    help="Log evaluation results to TensorBoard (default: False).")
+    ap.add_argument("--no-tensorboard", action="store_false", dest="tensorboard",
+                    help="Disable TensorBoard logging.")
+    ap.set_defaults(tensorboard=True)
     ap.add_argument("--plain", action="store_true",
                     help="Disable Rich progress/panels (plain text output).")
     ap.add_argument("--quiet", action="store_true",

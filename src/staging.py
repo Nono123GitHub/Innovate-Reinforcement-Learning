@@ -152,22 +152,50 @@ def choose_spawns(field: FieldConfig, rng: random.Random) -> Dict[str, Tuple[flo
     }
 
 
-def assign_hero_preloads(artifacts: List[Artifact], hero: Robot, rng: random.Random) -> None:
+def assign_hero_preloads(
+    artifacts: List[Artifact],
+    hero: Robot,
+    rng: random.Random,
+    motif: str = "",
+) -> None:
     """
-    Randomly preload 0..3 artifacts from the RED alliance off-field stash (x<0)
-    into the hero robot, exactly matching previous behavior.
+    Preload exactly 3 artifacts from the RED alliance off-field stash into the hero,
+    selecting colors to match the motif pattern.
+
+    Rationale: in the real game the Classified Pattern is revealed before the match,
+    so teams load balls matching their motif's first 3 slots — e.g. motif "PGP" →
+    load Purple, Green, Purple.  Starting with the right colors means the hero can
+    immediately drive to the launch zone and shoot all 3 balls with zero sorting.
+
+    Color selection:
+    - For each motif slot (in order), take the first available matching-color ball.
+    - If the required color is exhausted (shouldn't happen with 4P+2G vs any motif's
+      2P+1G), fall back to whatever is left.
 
     This mutates:
       - artifacts list (removes preloaded items)
       - hero.artifacts_held (appends preloaded items)
       - art.pre_staged flag (set False)
     """
-    alliance_artifacts = [a for a in artifacts if a.side == Alliance.RED and a.x < 0]
-    num_preload = rng.randint(0, min(3, len(alliance_artifacts)))
+    pool = [a for a in artifacts if a.side == Alliance.RED and a.x < 0]
+    if not pool:
+        return
 
-    for _ in range(num_preload):
-        if alliance_artifacts:
-            art = alliance_artifacts.pop(0)
-            art.pre_staged = False
-            hero.artifacts_held.append(art)
-            artifacts.remove(art)
+    slots = list((motif or "PPP")[:3])  # e.g. ["P", "G", "P"]
+    for char in slots:
+        want = ArtifactColor.PURPLE if char == "P" else ArtifactColor.GREEN
+        # Find first matching ball in pool
+        for i, art in enumerate(pool):
+            if art.color == want:
+                pool.pop(i)
+                art.pre_staged = False
+                hero.artifacts_held.append(art)
+                artifacts.remove(art)
+                break
+        else:
+            # Colour exhausted — take whatever is available (shouldn't happen normally)
+            if pool:
+                art = pool.pop(0)
+                art.pre_staged = False
+                hero.artifacts_held.append(art)
+                artifacts.remove(art)
